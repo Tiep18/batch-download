@@ -35,6 +35,11 @@ def test_build_video_filename_sanitizes_windows_chars_newlines_and_emoji():
     assert emoji_only == "unknown_vid99_video.mp4"
 
 
+def test_build_video_filename_preserves_video_id_hyphens_and_underscores():
+    assert build_video_filename("20260315", "-9xK2abc12_", "Demo") == "20260315_-9xK2abc12__Demo.mp4"
+    assert build_video_filename("20260315", "_a-B__9-", "Demo") == "20260315__a-B__9-_Demo.mp4"
+
+
 def test_extract_hashtags_deduplicates_preserving_order():
     tags = extract_hashtags("Sale #hot #Reels", "Caption #hot #xu_huong #2026")
     assert tags == "#hot, #Reels, #xu_huong, #2026"

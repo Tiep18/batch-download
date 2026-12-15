@@ -60,7 +60,13 @@ def _is_allowed_slug_char(ch: str) -> bool:
     return cat[0] in ("L", "N")
 
 
-def sanitize_slug(text: str, max_len: int = 80, fallback: str = "item") -> str:
+def sanitize_slug(
+    text: str,
+    max_len: int = 80,
+    fallback: str = "item",
+    strip_chars: str = "._- ",
+    collapse_underscores: bool = True,
+) -> str:
     """Produce a Windows-safe slug without reserved chars, control chars, or emojis."""
     if not text:
         return fallback[:max_len]
@@ -78,12 +84,14 @@ def sanitize_slug(text: str, max_len: int = 80, fallback: str = "item") -> str:
             filtered_chars.append(" ")
 
     normalized = _WHITESPACE_OR_SEP_RE.sub("_", "".join(filtered_chars))
-    normalized = _MULTI_UNDERSCORE_RE.sub("_", normalized).strip("._- ")
+    if collapse_underscores:
+        normalized = _MULTI_UNDERSCORE_RE.sub("_", normalized)
+    normalized = normalized.strip(strip_chars)
 
     if max_len > 0 and len(normalized) > max_len:
-        normalized = normalized[:max_len].strip("._- ")
+        normalized = normalized[:max_len].strip(strip_chars)
 
-    if not normalized:
+    if not normalized or not normalized.strip("._- "):
         return fallback[:max_len] if max_len > 0 else fallback
 
     stem = normalized.split(".", 1)[0].upper()
@@ -143,7 +151,13 @@ def build_video_filename(
 ) -> str:
     """Build `<YYYYMMDD>_<video_id>_<short_title_slug>.<ext>` safe for Windows."""
     date_part = _normalize_upload_date(upload_date_raw)
-    id_part = sanitize_slug(video_id, max_len=64, fallback="id")
+    id_part = sanitize_slug(
+        video_id,
+        max_len=64,
+        fallback="id",
+        strip_chars=". ",
+        collapse_underscores=False,
+    )
     title_slug = sanitize_slug(title, max_len=50, fallback="video")
     ext_part = sanitize_slug(ext.lstrip("."), max_len=10, fallback="mp4").lower()
     return f"{date_part}_{id_part}_{title_slug}.{ext_part}"
