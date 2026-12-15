@@ -2,7 +2,7 @@
 
 **Ngày tạo:** 2026-12-15  
 **Quy mô dự án:** Dự án hoàn chỉnh từ đầu (Full project)  
-**Trạng thái:** Chờ người dùng phê duyệt
+**Trạng thái:** Đã phê duyệt
 
 ---
 
@@ -46,7 +46,7 @@ Xây dựng một công cụ chạy local trên Windows sử dụng nền tảng
 
 ## 3. Ràng buộc & Môi trường (Constraints)
 
-- **Môi trường máy đích:** Windows; máy đã có sẵn **Python 3.12**, **`yt-dlp`**, **`ffmpeg`** và **`git`**.
+- **Môi trường máy đích:** Windows; máy đã có sẵn **Python 3.12**, **Node.js + npm** (dùng để build giao diện frontend), **`yt-dlp`**, **`ffmpeg`** và **`git`**.
 - **Ràng buộc theo nền tảng:**
   - YouTube Shorts và TikTok công khai hoạt động ổn định với `yt-dlp`.
   - Instagram và Facebook thường yêu cầu đăng nhập (cookies) để lấy danh sách video của page/user và có thể thiếu một số trường metadata (ví dụ lượt chia sẻ). Mọi trường dữ liệu thiếu phải được xử lý an toàn (để trống), tuyệt đối không gây lỗi chương trình.
@@ -80,7 +80,7 @@ Xây dựng một công cụ chạy local trên Windows sử dụng nền tảng
 - **Ngôn ngữ & môi trường:** Python 3.12 sử dụng virtual environment (`.venv`).
 - **Lõi xử lý `yt-dlp`:** Gọi thư viện `yt-dlp` trực tiếp trong tiến trình Python (`yt_dlp.YoutubeDL`) để nhận `info_dict` đầy đủ, gắn `progress_hooks` cập nhật tiến độ từng video và hỗ trợ ngắt/hủy giữa chừng. Dùng `ffmpeg` sẵn có trên `PATH` để ghép video/audio thành chuẩn MP4.
 - **Web Backend:** `FastAPI` + `uvicorn`, mặc định bind `127.0.0.1:8765` (tự động dò port trống kế tiếp nếu 8765 đang bận) và dùng **Server-Sent Events (SSE)** để đẩy log và tiến độ realtime lên trình duyệt.
-- **Web Frontend:** Giao diện single-page thuần HTML/CSS/JavaScript được phục vụ trực tiếp bởi FastAPI (không cần bước build Node/npm phức tạp).
+- **Web Frontend *(Người dùng đã chốt)*:** Single-page app viết bằng **Vite + React + TypeScript + Ant Design (`antd`)** (ngôn ngữ tiếng Việt `viVN`), hỗ trợ bảng dữ liệu tương tác (`Table` sắp xếp, tìm kiếm, lọc trạng thái, `rowSelection` tích chọn tải chọn lọc), `DatePicker.RangePicker`, `Upload` kéo thả `cookies.txt`, `Progress` và `Alert/Notification`. Khi chạy thực tế, bản build tĩnh (`frontend/dist`) được FastAPI phục vụ trực tiếp nên `start.bat` vẫn chỉ chạy duy nhất 1 server Python.
 - **Xuất Excel:** Thư viện `openpyxl`.
 - **Khởi chạy nhanh:** File `start.bat` ở thư mục gốc để kích hoạt `.venv`, khởi chạy local server và tự mở trình duyệt tới đúng địa chỉ.
 
@@ -175,6 +175,6 @@ Mỗi kênh có 1 file `<platform>_<channel_slug>.xlsx` gồm 2 sheet:
 ## 6. Phần để ngỏ cho giai đoạn lập kế hoạch & triển khai (What's Left to the Builder)
 
 - Cấu trúc chi tiết các module trong `app/` (core downloader, metadata/Excel exporter, task runner, web API) và bộ unit/integration tests trong `tests/` (mock `yt-dlp` cho luồng lọc, merge `metadata.json`, xuất Excel, sanitize tên file).
-- Thiết kế giao diện CSS/HTML cụ thể cho single-page Web UI tiếng Việt.
+- Thiết kế bố cục chi tiết các component React + Ant Design tiếng Việt cho 2 tab Web UI.
 - Đặc tả chi tiết các REST API endpoints và định dạng payload cho luồng SSE.
 - Cấu hình số lần thử lại (retry) cho lỗi mạng tạm thời và bộ quy tắc nhận diện, phân loại thông báo lỗi dễ hiểu từ `yt-dlp` (lỗi cookies/login, lỗi private/xóa video, lỗi rate-limit).
