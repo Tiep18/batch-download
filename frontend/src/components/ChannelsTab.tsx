@@ -26,6 +26,7 @@ import type {
   ChannelMetadata,
   ChannelSummary,
   DownloadStatus,
+  ExcelLockedNotice,
   VideoRecord,
 } from '../types';
 import { StatusTag } from './StatusTag';
@@ -37,11 +38,14 @@ interface ChannelsTabProps {
   channelDetail: ChannelMetadata | null;
   loadingDetail: boolean;
   detailError: string | null;
-  settings: AppSettings;
+  activeConfig: AppSettings;
+  excelLocked: ExcelLockedNotice | null;
   jobRunning: boolean;
   onRefreshChannels: () => Promise<void>;
   onSelectChannel: (channelKey: string) => Promise<void>;
   onSelectiveJobStarted: () => void;
+  onRetryExportExcel: (channelKey: string) => void;
+  onDismissExcelLocked: () => void;
 }
 
 type StatusFilter = 'all' | DownloadStatus;
@@ -64,6 +68,25 @@ function formatDuration(seconds: number | null | undefined): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function safeHttpUrl(url: string | null | undefined): string | undefined {
+  if (!url) {
+    return undefined;
+  }
+  const trimmed = url.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : undefined;
+}
+
+function formatActiveCookieLabel(config: AppSettings): string {
+  if (config.cookie_source === 'file') {
+    const file = config.cookies_file?.trim();
+    return file ? `File (${file})` : 'File cookies.txt (chưa chọn file)';
+  }
+  if (config.cookie_source === 'browser') {
+    return `Trình duyệt (${config.cookies_browser ?? 'chrome'})`;
+  }
+  return 'Không dùng';
+}
+
 export function ChannelsTab({
   channels,
   loadingChannels,
@@ -71,11 +94,14 @@ export function ChannelsTab({
   channelDetail,
   loadingDetail,
   detailError,
-  settings,
+  activeConfig,
+  excelLocked,
   jobRunning,
   onRefreshChannels,
   onSelectChannel,
   onSelectiveJobStarted,
+  onRetryExportExcel,
+  onDismissExcelLocked,
 }: ChannelsTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -154,12 +180,16 @@ export function ChannelsTab({
     try {
       await downloadSelected(selectedChannelKey, {
         video_ids: selectedVideoIds,
-        quality: settings.quality,
-        sleep_min: settings.sleep_min,
-        sleep_max: settings.sleep_max,
-        cookie_source: settings.cookie_source,
-        cookies_file: settings.cookie_source === 'file' ? settings.cookies_file : null,
-        cookies_browser: settings.cookie_source === 'browser' ? settings.cookies_browser : null,
+        quality: activeConfig.quality,
+        sleep_min: activeConfig.sleep_min,
+        sleep_max: activeConfig.sleep_max,
+        cookie_source: activeConfig.cookie_source,
+        cookies_file:
+          activeConfig.cookie_source === 'file' ? activeConfig.cookies_file?.trim() || null : null,
+        cookies_browser:
+          activeConfig.cookie_source === 'browser'
+            ? activeConfig.cookies_browser ?? 'chrome'
+            : null,
       });
       setActionSuccess(`Đã khởi chạy tải ${selectedVideoIds.length} video đã chọn.`);
       setSelectedVideoIds([]);
@@ -183,6 +213,7 @@ export function ChannelsTab({
     setBusyAction('export');
     try {
       const res = await exportChannelExcel(selectedChannelKey);
+      onDismissExcelLocked();
       setActionSuccess(`Đã xuất lại file Excel: ${res.path}`);
       await onRefreshChannels();
     } catch (err) {
@@ -244,7 +275,7 @@ export function ChannelsTab({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
             <Tooltip title={record.description || displayTitle} placement="topLeft">
               <a
-                href={record.webpage_url || undefined}
+                href={safeHttpUrl(record.webpage_url)}
                 target="_blank"
                 rel="noreferrer"
                 style={{
@@ -448,6 +479,37 @@ export function ChannelsTab({
       </aside>
 
       <section className="surface-card" aria-label="Chi tiết kênh đã quét">
+        {excelLocked ? (
+          <Alert
+            type="warning"
+            showIcon
+            icon={<FileExcelOutlined />}
+            closable
+            onClose={onDismissExcelLocked}
+            message="File Excel đang bị khóa"
+            description={
+              <Space direction="vertical" size={6}>
+                <span>{excelLocked.message}</span>
+                <span>
+                  Hãy đóng tệp Excel đang mở trên máy rồi bấm <strong>Xuất lại Excel</strong>.
+                </span>
+                {excelLocked.channel_key ? (
+                  <div>
+                    <Button
+                      size="small"
+                      icon={<FileExcelOutlined />}
+                      onClick={() => onRetryExportExcel(excelLocked.channel_key!)}
+                    >
+                      Xuất lại Excel
+                    </Button>
+                  </div>
+                ) : null}
+              </Space>
+            }
+            style={{ marginBottom: 16, borderRadius: 6 }}
+          />
+        ) : null}
+
         {!selectedChannelKey ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -480,9 +542,22 @@ export function ChannelsTab({
                   {channelDetail.channel_name || channelDetail.channel_key}
                 </Typography.Title>
                 <div className="field-hint">
-                  <a href={channelDetail.channel_url} target="_blank" rel="noreferrer">
-                    {channelDetail.channel_url}
-                  </a>
+                  {safeHttpUrl(channelDetail.channel_url) ? (
+                    <a
+                      href={safeHttpUrl(channelDetail.channel_url)}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {channelDetail.channel_url}
+                    </a>
+                  ) : (
+                    <span>{channelDetail.channel_url}</span>
+                  )}
+                </div>
+                <div className="field-hint" style={{ marginTop: 4 }}>
+                  Cookies đang áp dụng:{' '}
+                  <strong className="mono-num">{formatActiveCookieLabel(activeConfig)}</strong> ·
+                  Chất lượng: <strong className="mono-num">{activeConfig.quality}</strong>
                 </div>
               </div>
 
@@ -535,6 +610,16 @@ export function ChannelsTab({
                     <span>
                       Hãy đóng tệp Excel đang mở trên máy rồi bấm <strong>Xuất lại Excel</strong>.
                     </span>
+                    <div>
+                      <Button
+                        size="small"
+                        icon={<FileExcelOutlined />}
+                        loading={busyAction === 'export'}
+                        onClick={() => void handleExportExcel()}
+                      >
+                        Xuất lại Excel
+                      </Button>
+                    </div>
                   </Space>
                 }
                 style={{ borderRadius: 6 }}

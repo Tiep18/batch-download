@@ -252,3 +252,36 @@ def test_runner_selective_download_validates_inputs_and_isolates_errors(tmp_path
     events = _drain_queue(q)
     assert any(e["type"] == "log" and e.get("level") == "error" for e in events)
     assert any(e["type"] == "job_done" for e in events)
+
+
+def test_runner_delivers_lifecycle_events_when_download_progress_fills_queue(tmp_path: Path):
+    class ProgressFloodService:
+        def process_channel(self, url, on_event=None, **kwargs):
+            # Emit enough download_progress events to completely fill the bounded queue.
+            for idx in range(1200):
+                on_event(
+                    {
+                        "type": "download_progress",
+                        "video_id": "v1",
+                        "status": "downloading",
+                        "downloaded_bytes": idx,
+                    }
+                )
+            return ChannelProcessResult(
+                channel_key="tiktok_flood",
+                channel_dir=str(tmp_path / "tiktok_flood"),
+                processed=1,
+                succeeded=1,
+            )
+
+    runner = JobRunner(tmp_path, service=ProgressFloodService())
+    q = runner.subscribe_events()
+    job_id = runner.start_batch_job(BatchJobRequest(urls=["https://tiktok.com/@flood"]))
+    _wait_until_idle(runner)
+
+    events = _drain_queue(q)
+    assert any(e["type"] == "status" and e.get("running") is True for e in events)
+    assert any(e["type"] == "status" and e.get("running") is False for e in events)
+    assert any(e["type"] == "job_done" and e.get("job_id") == job_id for e in events)
+    assert any(e["type"] == "log" and "Hoàn tất kênh" in e.get("message", "") for e in events)
+    runner.unsubscribe_events(q)

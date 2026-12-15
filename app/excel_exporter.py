@@ -129,10 +129,6 @@ def _write_videos_sheet(ws: Worksheet, records: list[VideoRecord]) -> None:
             cell = ws.cell(row=row_idx, column=col_idx, value=value)
             if isinstance(value, str) and value.startswith("="):
                 cell.data_type = "s"
-            if col_idx == _DESCRIPTION_COLUMN_INDEX:
-                cell.alignment = _WRAP_TOP_ALIGNMENT
-            else:
-                cell.alignment = _TOP_ALIGNMENT
 
             if col_idx in _NUMERIC_COLUMN_INDICES:
                 cell.number_format = "#,##0"
@@ -142,6 +138,11 @@ def _write_videos_sheet(ws: Worksheet, records: list[VideoRecord]) -> None:
             elif col_idx == _SOURCE_LINK_COLUMN_INDEX and source_url:
                 cell.hyperlink = source_url
                 cell.style = "Hyperlink"
+
+            if col_idx == _DESCRIPTION_COLUMN_INDEX:
+                cell.alignment = _WRAP_TOP_ALIGNMENT
+            else:
+                cell.alignment = _TOP_ALIGNMENT
 
     last_col = get_column_letter(len(EXCEL_COLUMNS))
     ws.auto_filter.ref = f"A1:{last_col}{max(1, ws.max_row)}"

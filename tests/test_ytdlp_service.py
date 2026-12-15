@@ -592,3 +592,140 @@ def test_cookie_and_sleep_options_and_lazy_tab_expansion(tmp_path: Path):
     assert dl_opts["max_sleep_interval"] == 7.0
     assert dl_opts["cookiefile"] == str(cookies_txt)
     assert "download_archive" in dl_opts
+
+
+def test_lazy_playlist_pagination_stops_early_without_exhausting_generator(tmp_path: Path):
+    channel_url = "https://www.tiktok.com/@huge_channel"
+    consumed: list[str] = []
+
+    def lazy_entries():
+        items = [
+            {"id": "v1", "title": "New 1", "upload_date": "20260315", "view_count": 100, "webpage_url": "https://www.tiktok.com/@huge_channel/video/v1"},
+            {"id": "v2", "title": "New 2", "upload_date": "20260314", "view_count": 200, "webpage_url": "https://www.tiktok.com/@huge_channel/video/v2"},
+            {"id": "old1", "title": "Old 1", "upload_date": "20260201", "view_count": 10, "webpage_url": "https://www.tiktok.com/@huge_channel/video/old1"},
+            {"id": "old2", "title": "Old 2", "upload_date": "20260201", "view_count": 10, "webpage_url": "https://www.tiktok.com/@huge_channel/video/old2"},
+            {"id": "old3", "title": "Old 3", "upload_date": "20260201", "view_count": 10, "webpage_url": "https://www.tiktok.com/@huge_channel/video/old3"},
+            {"id": "old4", "title": "Old 4", "upload_date": "20260201", "view_count": 10, "webpage_url": "https://www.tiktok.com/@huge_channel/video/old4"},
+            {"id": "old5", "title": "Old 5", "upload_date": "20260201", "view_count": 10, "webpage_url": "https://www.tiktok.com/@huge_channel/video/old5"},
+        ]
+        for item in items:
+            consumed.append(item["id"])
+            yield item
+        raise AssertionError("Lazy generator should not be pulled past 5-consecutive-older cutoff")
+
+    seen_process_flags: list[bool] = []
+
+    class LazyFakeYdl(FakeYdl):
+        def extract_info(self, url: str, download: bool = False, process: bool = True) -> Any:
+            seen_process_flags.append(process)
+            assert process is False, "Channel extraction should pass process=False"
+            return {
+                "_type": "playlist",
+                "extractor_key": "TikTokUser",
+                "uploader_id": "huge_channel",
+                "channel": "Huge Channel",
+                "entries": lazy_entries(),
+            }
+
+    service = YtDlpService(ydl_factory=lambda opts: LazyFakeYdl(opts))
+    res = service.process_channel(
+        channel_url,
+        tmp_path,
+        mode="metadata",
+        date_from="2026-03-01",
+    )
+
+    assert seen_process_flags == [False]
+    assert res.succeeded == 2
+    assert consumed == ["v1", "v2", "old1", "old2", "old3", "old4", "old5"]
+
+    # Also verify limit stops generator before reading item 3
+    consumed_limit: list[str] = []
+
+    def limited_entries():
+        for i in range(1, 100):
+            if i > 2:
+                raise AssertionError("Lazy generator pulled past limit=2")
+            vid = f"lim_{i}"
+            consumed_limit.append(vid)
+            yield {
+                "id": vid,
+                "title": f"Lim {i}",
+                "upload_date": "20260315",
+                "view_count": i,
+                "webpage_url": f"https://www.tiktok.com/@huge_channel/video/{vid}",
+            }
+
+    class LimitLazyYdl(FakeYdl):
+        def extract_info(self, url: str, download: bool = False, process: bool = True) -> Any:
+            assert process is False
+            return {
+                "_type": "playlist",
+                "extractor_key": "TikTokUser",
+                "uploader_id": "huge_channel",
+                "channel": "Huge Channel",
+                "entries": limited_entries(),
+            }
+
+    service2 = YtDlpService(ydl_factory=lambda opts: LimitLazyYdl(opts))
+    res2 = service2.process_channel(channel_url, tmp_path / "limit_test", mode="metadata", limit=2)
+    assert res2.succeeded == 2
+    assert consumed_limit == ["lim_1", "lim_2"]
+
+
+def test_download_progress_is_throttled_but_always_emits_finished(tmp_path: Path):
+    channel_url = "https://www.tiktok.com/@prog"
+    info_map = {
+        channel_url: {
+            "_type": "playlist",
+            "extractor_key": "TikTokUser",
+            "uploader_id": "prog",
+            "channel": "Prog",
+            "entries": [
+                {
+                    "id": "p1",
+                    "title": "Clip",
+                    "upload_date": "20260315",
+                    "view_count": 10,
+                    "webpage_url": "https://www.tiktok.com/@prog/video/p1",
+                }
+            ],
+        }
+    }
+
+    class BurstProgressYdl(FakeYdl):
+        def download(self, urls: list[str]) -> int:
+            outtmpl = str(self.opts["outtmpl"])
+            target = Path(outtmpl.replace("%(ext)s", "mp4"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"mp4")
+            for hook in self.opts.get("progress_hooks", []):
+                for idx in range(25):
+                    hook(
+                        {
+                            "status": "downloading",
+                            "filename": str(target),
+                            "downloaded_bytes": idx * 100,
+                            "total_bytes": 2500,
+                        }
+                    )
+                hook(
+                    {
+                        "status": "finished",
+                        "filename": str(target),
+                        "downloaded_bytes": 2500,
+                        "total_bytes": 2500,
+                    }
+                )
+            return 0
+
+    emitted: list[dict[str, Any]] = []
+    service = YtDlpService(ydl_factory=lambda opts: BurstProgressYdl(opts, info_map=info_map))
+    res = service.process_channel(channel_url, tmp_path, mode="download", on_event=emitted.append)
+
+    assert res.succeeded == 1
+    prog_events = [e for e in emitted if e.get("type") == "download_progress"]
+    downloading_events = [e for e in prog_events if e.get("status") == "downloading"]
+    finished_events = [e for e in prog_events if e.get("status") == "finished"]
+    assert 1 <= len(downloading_events) <= 3
+    assert len(finished_events) == 1

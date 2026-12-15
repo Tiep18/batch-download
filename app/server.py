@@ -14,6 +14,8 @@ from app.api import create_app
 
 def find_available_port(host: str = "127.0.0.1", start_port: int = 8765) -> int:
     """Find the first available TCP port on `host` starting from `start_port`."""
+    if not 1 <= start_port <= 65535:
+        raise ValueError(f"start_port phải nằm trong khoảng 1..65535 (nhận được {start_port}).")
     for port in range(start_port, 65536):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             try:

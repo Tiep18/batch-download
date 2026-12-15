@@ -40,6 +40,8 @@ const TARGET_DOMAINS = ['tiktok.com', 'instagram.com', 'facebook.com', 'youtube.
 
 interface NewJobTabProps {
   settings: AppSettings;
+  activeConfig: AppSettings;
+  onUpdateActiveConfig: (patch: Partial<AppSettings>) => void;
   onSaveSettings: (next: AppSettings) => Promise<void>;
   jobStatus: JobStatus;
   logs: LogEntry[];
@@ -53,6 +55,8 @@ interface NewJobTabProps {
 
 export function NewJobTab({
   settings,
+  activeConfig,
+  onUpdateActiveConfig,
   onSaveSettings,
   jobStatus,
   logs,
@@ -69,16 +73,14 @@ export function NewJobTab({
   const [dateRange, setDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
 
   const [youtubeScope, setYoutubeScope] = useState<YoutubeScope>(settings.youtube_scope);
-  const [quality, setQuality] = useState<QualityPreset>(settings.quality);
-  const [sleepMin, setSleepMin] = useState<number>(settings.sleep_min);
-  const [sleepMax, setSleepMax] = useState<number>(settings.sleep_max);
   const [outputDir, setOutputDir] = useState<string>(settings.output_dir);
 
-  const [cookieSource, setCookieSource] = useState<CookieSource>(settings.cookie_source);
-  const [cookiesFile, setCookiesFile] = useState<string>(settings.cookies_file ?? '');
-  const [cookiesBrowser, setCookiesBrowser] = useState<BrowserName>(
-    settings.cookies_browser ?? 'chrome',
-  );
+  const quality = activeConfig.quality;
+  const sleepMin = activeConfig.sleep_min;
+  const sleepMax = activeConfig.sleep_max;
+  const cookieSource = activeConfig.cookie_source;
+  const cookiesFile = activeConfig.cookies_file ?? '';
+  const cookiesBrowser: BrowserName = activeConfig.cookies_browser ?? 'chrome';
 
   const [formError, setFormError] = useState<string | null>(null);
   const [settingsSavedNotice, setSettingsSavedNotice] = useState<string | null>(null);
@@ -95,8 +97,9 @@ export function NewJobTab({
     sleep_min: sleepMin,
     sleep_max: sleepMax,
     cookie_source: cookieSource,
-    cookies_file: cookieSource === 'file' ? cookiesFile.trim() || null : settings.cookies_file,
-    cookies_browser: cookieSource === 'browser' ? cookiesBrowser : settings.cookies_browser,
+    cookies_file: cookieSource === 'file' ? cookiesFile.trim() || null : activeConfig.cookies_file,
+    cookies_browser:
+      cookieSource === 'browser' ? cookiesBrowser : activeConfig.cookies_browser,
   });
 
   const handleSaveDefaultSettings = async () => {
@@ -211,8 +214,7 @@ export function NewJobTab({
       setFormError(null);
       try {
         const res = await uploadCookies(rawFile);
-        setCookieSource('file');
-        setCookiesFile(res.path);
+        onUpdateActiveConfig({ cookie_source: 'file', cookies_file: res.path });
         setCookieCheckResult(null);
         options.onSuccess?.(res);
       } catch (err) {
@@ -365,7 +367,7 @@ export function NewJobTab({
             <Select<QualityPreset>
               id="quality-select"
               value={quality}
-              onChange={setQuality}
+              onChange={(val) => onUpdateActiveConfig({ quality: val })}
               options={[
                 { value: '1080p', label: '1080p (khuyên dùng)' },
                 { value: 'best', label: 'Tốt nhất (Best)' },
@@ -388,7 +390,9 @@ export function NewJobTab({
               step={0.5}
               style={{ width: '100%' }}
               value={sleepMin}
-              onChange={(val) => setSleepMin(typeof val === 'number' ? val : 0)}
+              onChange={(val) =>
+                onUpdateActiveConfig({ sleep_min: typeof val === 'number' ? val : 0 })
+              }
             />
           </div>
 
@@ -403,7 +407,9 @@ export function NewJobTab({
               step={0.5}
               style={{ width: '100%' }}
               value={sleepMax}
-              onChange={(val) => setSleepMax(typeof val === 'number' ? val : 0)}
+              onChange={(val) =>
+                onUpdateActiveConfig({ sleep_max: typeof val === 'number' ? val : 0 })
+              }
             />
           </div>
         </div>
@@ -439,7 +445,15 @@ export function NewJobTab({
               id="cookie-source-group"
               value={cookieSource}
               onChange={(e) => {
-                setCookieSource(e.target.value as CookieSource);
+                const nextSource = e.target.value as CookieSource;
+                if (nextSource === 'browser') {
+                  onUpdateActiveConfig({
+                    cookie_source: nextSource,
+                    cookies_browser: activeConfig.cookies_browser ?? 'chrome',
+                  });
+                } else {
+                  onUpdateActiveConfig({ cookie_source: nextSource });
+                }
                 setCookieCheckResult(null);
               }}
             >
@@ -459,7 +473,7 @@ export function NewJobTab({
               <Input
                 id="cookies-file-input"
                 value={cookiesFile}
-                onChange={(e) => setCookiesFile(e.target.value)}
+                onChange={(e) => onUpdateActiveConfig({ cookies_file: e.target.value })}
                 placeholder=".secrets/cookies.txt"
                 style={{ fontFamily: 'var(--font-mono)', fontSize: 13, marginBottom: 8 }}
               />
@@ -487,7 +501,7 @@ export function NewJobTab({
               <Select<BrowserName>
                 id="cookies-browser-select"
                 value={cookiesBrowser}
-                onChange={setCookiesBrowser}
+                onChange={(val) => onUpdateActiveConfig({ cookies_browser: val })}
                 options={[
                   { value: 'chrome', label: 'Google Chrome' },
                   { value: 'edge', label: 'Microsoft Edge' },

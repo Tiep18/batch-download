@@ -97,7 +97,7 @@ def _collect_urls(cli_urls: list[str], urls_file: str | None) -> list[str]:
     raw_urls = list(cli_urls)
     if urls_file:
         path = Path(urls_file)
-        content = path.read_text(encoding="utf-8")
+        content = path.read_text(encoding="utf-8-sig")
         for line in content.splitlines():
             stripped = line.strip()
             if stripped and not stripped.startswith("#"):
@@ -136,8 +136,9 @@ def _handle_service_event(payload: dict[str, Any]) -> None:
         print(f"  [metadata {progress}] {payload.get('video_id', '')}: {payload.get('title', '')}")
     elif event_type == "video_start":
         idx = payload.get("index", "")
-        total = payload.get("total", "")
-        print(f"  [download {idx}/{total}] {payload.get('video_id', '')}: {payload.get('title', '')}")
+        total = payload.get("total")
+        progress = f"{idx}/{total}" if total else str(idx)
+        print(f"  [download {progress}] {payload.get('video_id', '')}: {payload.get('title', '')}")
     elif event_type == "video_done" and payload.get("status") == "failed":
         err = payload.get("error_note") or "Lỗi xử lý video."
         print(f"  [error] Video {payload.get('video_id', '')}: {err}", file=sys.stderr)

@@ -142,10 +142,11 @@ def check_cookies_file(path: Path) -> CookieCheckResult:
 
     jar = http.cookiejar.MozillaCookieJar(str(path))
     try:
-        jar.load(ignore_discard=True, ignore_expires=True)
-        entries: Iterable[tuple[str, int | None]] = [(c.domain, c.expires) for c in jar]
-    except (http.cookiejar.LoadError, ValueError, UnicodeDecodeError):
-        entries = _parse_netscape_lines(path)
+        try:
+            jar.load(ignore_discard=True, ignore_expires=True)
+            entries: Iterable[tuple[str, int | None]] = [(c.domain, c.expires) for c in jar]
+        except (http.cookiejar.LoadError, ValueError, UnicodeDecodeError):
+            entries = _parse_netscape_lines(path)
     except OSError as exc:
         return CookieCheckResult(
             ok=False,

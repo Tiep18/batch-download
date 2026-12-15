@@ -247,6 +247,18 @@ describe('Social Batch Downloader App', () => {
     expect(
       await screen.findByText(/Đang xử lý kênh \(1\/2\): https:\/\/www\.tiktok\.com\/@shopvn/i),
     ).toBeInTheDocument();
+
+    act(() => {
+      es.emitMessage({
+        type: 'status',
+        ...idleStatus,
+        running: true,
+        video_index: 3,
+        video_total: 0,
+      });
+    });
+    expect(await screen.findByText('3')).toBeInTheDocument();
+    expect(screen.queryByText('3/0')).not.toBeInTheDocument();
   });
 
   it('kiểm tra nhanh cookies gọi POST /api/cookies/check và hiển thị đếm theo domain hoặc hướng dẫn cookies.txt khi lỗi', async () => {
@@ -341,5 +353,101 @@ describe('Social Batch Downloader App', () => {
     await user.click(exportBtn);
 
     expect(await screen.findByText(/đang được mở trong Excel/i)).toBeInTheDocument();
+  });
+
+  it('truyền cấu hình cookies & chất lượng vừa chỉnh ở Tab 1 (chưa bấm Lưu mặc định) sang tải chọn lọc ở Tab 2', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const browserRadio = await screen.findByLabelText(/Từ trình duyệt/i);
+    await user.click(browserRadio);
+
+    const channelsTab = screen.getByText(/Kênh đã quét/i);
+    await user.click(channelsTab);
+
+    const channelItem = await screen.findByText('Shop VN');
+    await user.click(channelItem);
+
+    expect(await screen.findByText(/Cookies đang áp dụng:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Trình duyệt \(chrome\)/i)).toBeInTheDocument();
+
+    const rowTitle = await screen.findByText('Video chưa tải cần chọn');
+    const row = rowTitle.closest('tr')!;
+    await user.click(within(row).getByRole('checkbox'));
+
+    const downloadSelectedBtn = screen.getByText(/Tải các video đã tích chọn/i).closest('button')!;
+    await user.click(downloadSelectedBtn);
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          url === '/api/channels/tiktok_shop_vn/download-selected' && init?.method === 'POST',
+      );
+      expect(call).toBeDefined();
+      const body = JSON.parse(String(call![1]!.body));
+      expect(body.video_ids).toEqual(['vid_002']);
+      expect(body.cookie_source).toBe('browser');
+      expect(body.cookies_browser).toBe('chrome');
+    });
+  });
+
+  it('hiển thị cảnh báo excel_locked từ SSE ngay trên Tab 2 với nút Xuất lại Excel và xóa kênh đang chọn khi đổi output_dir', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const channelsTab = await screen.findByText(/Kênh đã quét/i);
+    await user.click(channelsTab);
+
+    const channelItem = await screen.findByText('Shop VN');
+    await user.click(channelItem);
+    await screen.findByText('Video chưa tải cần chọn');
+
+    const es = MockEventSource.instances[0];
+    act(() => {
+      es.emitMessage({
+        type: 'excel_locked',
+        channel_key: 'tiktok_shop_vn',
+        channel_dir: 'output/tiktok_shop_vn',
+        message: 'Cannot overwrite tiktok_shop_vn.xlsx; close Excel.',
+      });
+    });
+
+    const detailPanel = screen.getByLabelText('Chi tiết kênh đã quét');
+    const lockedAlertText = await within(detailPanel).findByText(
+      /Cannot overwrite tiktok_shop_vn\.xlsx/i,
+    );
+    const lockedAlert = lockedAlertText.closest('[role="alert"]') as HTMLElement;
+    expect(lockedAlert).not.toBeNull();
+    const retryBtn = within(lockedAlert).getByRole('button', { name: /Xuất lại Excel/i });
+    await user.click(retryBtn);
+
+    await waitFor(() => {
+      const exportCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          url === '/api/channels/tiktok_shop_vn/export-excel' && init?.method === 'POST',
+      );
+      expect(exportCall).toBeDefined();
+    });
+
+    // Switch back to Tab 1, change output_dir, save defaults -> selected channel on Tab 2 should be cleared
+    await user.click(screen.getByText(/^Tác vụ mới$/i));
+    const outputInput = await screen.findByLabelText(/Thư mục lưu kết quả/i);
+    await user.clear(outputInput);
+    await user.type(outputInput, 'output_v2');
+    await user.click(screen.getByText('Lưu mặc định').closest('button')!);
+
+    await waitFor(() => {
+      const putCall = fetchMock.mock.calls.find(
+        ([url, init]) => url === '/api/settings' && init?.method === 'PUT',
+      );
+      expect(putCall).toBeDefined();
+    });
+
+    await user.click(screen.getByRole('tab', { name: /Kênh đã quét/i }));
+    expect(
+      await within(screen.getByLabelText('Chi tiết kênh đã quét')).findByText(
+        /Chọn một kênh ở danh sách bên trái để xem danh sách video/i,
+      ),
+    ).toBeInTheDocument();
   });
 });

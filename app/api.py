@@ -208,7 +208,13 @@ def create_app(
             raise HTTPException(status_code=404, detail="Không tìm thấy đường dẫn yêu cầu.")
 
         if hasattr(os, "startfile"):
-            os.startfile(str(resolved))
+            try:
+                os.startfile(str(resolved))
+            except OSError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Không thể mở đường dẫn trên hệ thống: {exc}",
+                ) from exc
         return {"ok": True, "path": str(resolved)}
 
     @app.post("/api/jobs")

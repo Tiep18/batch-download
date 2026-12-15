@@ -77,12 +77,15 @@ def test_export_excel_creates_videos_and_summary_sheets_with_hyperlinks(tmp_path
     assert ws.cell(3, 1).value == "v1"
     assert ws.cell(3, 2).value == "20260301_v1_old.mp4"
     assert ws.cell(3, 3).hyperlink.target == "videos/20260301_v1_old.mp4"
+    assert ws.cell(3, 3).style == "Hyperlink"
+    assert ws.cell(3, 3).alignment.vertical == "top"
     assert ws.cell(3, 5).value == "=== PROMO ===\nLine 2 #promo"
     assert ws.cell(3, 5).data_type == "s"
     assert ws.cell(3, 5).alignment.wrap_text is True
     for col_idx in (8, 9, 10, 11, 12):
         assert ws.cell(3, col_idx).number_format == "#,##0"
     assert ws.cell(3, 15).hyperlink.target == "https://tiktok.com/@shop/video/v1"
+    assert ws.cell(3, 15).alignment.vertical == "top"
 
     summary_ws = wb["Summary"]
     summary_values = {

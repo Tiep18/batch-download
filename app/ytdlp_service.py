@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -194,6 +196,17 @@ def _is_cancelled(cancel_event: threading.Event | None) -> bool:
     return cancel_event is not None and cancel_event.is_set()
 
 
+def _accepts_kwarg(fn: Any, kwarg: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg:
+            return True
+    return False
+
+
 def _emit(on_event: Callable[[dict[str, Any]], None] | None, payload: dict[str, Any]) -> None:
     if on_event is not None:
         on_event(payload)
@@ -284,6 +297,56 @@ class YtDlpService:
             scraped_at=scraped_at,
         )
 
+    def _extract_info_lazy(
+        self,
+        ydl: Any,
+        url: str,
+        *,
+        ie_key: str | None = None,
+    ) -> Any:
+        """Extract channel/playlist info without eagerly exhausting lazy entry generators."""
+        if not _accepts_kwarg(ydl.extract_info, "process"):
+            return ydl.extract_info(url, download=False)
+
+        kwargs: dict[str, Any] = {"download": False, "process": False}
+        if ie_key and _accepts_kwarg(ydl.extract_info, "ie_key"):
+            kwargs["ie_key"] = ie_key
+        info = ydl.extract_info(url, **kwargs)
+
+        visited: set[str] = {url}
+        for _ in range(5):
+            if not isinstance(info, dict) or info.get("entries") is not None:
+                break
+            rtype = info.get("_type")
+            if rtype not in ("url", "url_transparent"):
+                break
+            next_url = info.get("url")
+            if not next_url or next_url in visited:
+                break
+            visited.add(next_url)
+            next_kwargs: dict[str, Any] = {"download": False, "process": False}
+            if info.get("ie_key") and _accepts_kwarg(ydl.extract_info, "ie_key"):
+                next_kwargs["ie_key"] = info["ie_key"]
+            next_info = ydl.extract_info(next_url, **next_kwargs)
+            if rtype == "url_transparent" and isinstance(next_info, dict):
+                exempt = {"_type", "url", "ie_key"}
+                merged = dict(next_info)
+                for key, val in info.items():
+                    if val is not None and key not in exempt:
+                        merged.setdefault(key, val)
+                info = merged
+            else:
+                info = next_info
+
+        if (
+            isinstance(info, dict)
+            and info.get("entries") is None
+            and info.get("_type") in (None, "video")
+            and hasattr(ydl, "process_ie_result")
+        ):
+            return ydl.process_ie_result(info, download=False)
+        return info
+
     def _scan_node(
         self,
         ydl: Any,
@@ -312,13 +375,18 @@ class YtDlpService:
             entries_iter = entries_obj
 
         consecutive_older = 0
+        it = iter(entries_iter)
 
-        for entry in entries_iter:
+        while True:
             if _is_cancelled(cancel_event):
                 state.cancelled = True
                 return
             if state.limit_reached:
                 return
+            try:
+                entry = next(it)
+            except StopIteration:
+                break
             if not isinstance(entry, dict):
                 continue
 
@@ -342,7 +410,11 @@ class YtDlpService:
                 tab_url = entry.get("url") or entry.get("webpage_url")
                 if tab_url and tab_url != target_url:
                     try:
-                        tab_info = ydl.extract_info(tab_url, download=False)
+                        tab_info = self._extract_info_lazy(
+                            ydl,
+                            tab_url,
+                            ie_key=entry.get("ie_key"),
+                        )
                     except Exception:
                         continue
                     if isinstance(tab_info, dict):
@@ -361,11 +433,27 @@ class YtDlpService:
                         )
                 continue
 
+            if (
+                entry.get("_type") in ("url", "url_transparent")
+                and hasattr(ydl, "process_ie_result")
+                and isinstance(getattr(ydl, "params", None), dict)
+                and ydl.params.get("extract_flat")
+            ):
+                processed_entry = ydl.process_ie_result(
+                    dict(entry),
+                    download=False,
+                    extra_info={"playlist": channel_name},
+                )
+                if isinstance(processed_entry, dict):
+                    entry = processed_entry
+
             entry_url = str(entry.get("webpage_url") or entry.get("url") or "")
             merged = dict(entry)
             upload_digits = _extract_upload_date_digits(merged)
-            needs_detail = (not upload_digits) or (
-                merged.get("description") is None and merged.get("view_count") is None
+            needs_detail = (
+                (not (merged.get("id") or merged.get("display_id")))
+                or (not upload_digits)
+                or (merged.get("description") is None and merged.get("view_count") is None)
             )
 
             if needs_detail and entry_url and entry_url != target_url:
@@ -488,16 +576,24 @@ class YtDlpService:
         stem = Path(build_video_filename(record.upload_date, record.video_id, record.title, ext="mp4")).stem
         captured_paths: list[Path] = []
 
+        last_progress_emit = 0.0
+
         def _progress_hook(data: dict[str, Any]) -> None:
+            nonlocal last_progress_emit
             filename = data.get("filename")
             if filename:
                 captured_paths.append(Path(str(filename)))
+            status = data.get("status")
+            now = time.monotonic()
+            if status != "finished" and (now - last_progress_emit) < 0.4:
+                return
+            last_progress_emit = now
             _emit(
                 on_event,
                 {
                     "type": "download_progress",
                     "video_id": record.video_id,
-                    "status": data.get("status"),
+                    "status": status,
                     "downloaded_bytes": data.get("downloaded_bytes"),
                     "total_bytes": data.get("total_bytes") or data.get("total_bytes_estimate"),
                     "speed": data.get("speed"),
@@ -628,7 +724,7 @@ class YtDlpService:
         date_to_digits = _normalize_date_digits(date_to)
 
         with self._ydl_factory(list_opts) as ydl:
-            root_info = ydl.extract_info(target_url, download=False)
+            root_info = self._extract_info_lazy(ydl, target_url)
             if not isinstance(root_info, dict):
                 raise RuntimeError(f"Không thể lấy thông tin kênh từ URL: {target_url}")
 

@@ -195,3 +195,61 @@ def test_get_channel_dir_sanitizes_inputs(tmp_path: Path):
     assert ".." not in cdir.name
     assert "*" not in cdir.name
     assert "?" not in cdir.name
+
+
+def test_merge_failed_selective_retry_of_deleted_archived_video_preserves_failed(tmp_path: Path):
+    videos_dir = tmp_path / "videos"
+    videos_dir.mkdir()
+
+    existing = {
+        "v1": VideoRecord(
+            video_id="v1",
+            local_file=None,
+            platform="tiktok",
+            title="Deleted Locally",
+            status="skipped_archive",
+            error_note="",
+        ),
+    }
+    incoming = [
+        VideoRecord(
+            video_id="v1",
+            local_file=None,
+            platform="tiktok",
+            title="Deleted Locally",
+            status="failed",
+            error_note="Yêu cầu đăng nhập hoặc cookies hợp lệ.",
+        ),
+    ]
+
+    merged = merge_video_records(existing, incoming, videos_dir, archive_ids={"v1"})
+    assert merged["v1"].status == "failed"
+    assert merged["v1"].local_file is None
+    assert "cookies" in merged["v1"].error_note
+
+
+def test_list_channels_skips_corrupted_or_invalid_metadata(tmp_path: Path):
+    valid_dir = get_channel_dir(tmp_path, "tiktok", "good_chan")
+    save_channel_metadata(
+        valid_dir,
+        ChannelMetadata(
+            channel_key="tiktok_good_chan",
+            platform="tiktok",
+            channel_slug="good_chan",
+            channel_name="Good Channel",
+            channel_url="https://tiktok.com/@good_chan",
+            updated_at="2026-12-16 12:00:00",
+        ),
+    )
+
+    corrupt_json_dir = tmp_path / "tiktok_broken_json"
+    corrupt_json_dir.mkdir()
+    (corrupt_json_dir / "metadata.json").write_text("{not valid json", encoding="utf-8")
+
+    invalid_schema_dir = tmp_path / "youtube_bad_schema"
+    invalid_schema_dir.mkdir()
+    (invalid_schema_dir / "metadata.json").write_text('{"unexpected": 123}', encoding="utf-8")
+
+    channels = list_channels(tmp_path)
+    assert len(channels) == 1
+    assert channels[0].channel_key == "tiktok_good_chan"

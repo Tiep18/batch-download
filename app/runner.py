@@ -166,14 +166,37 @@ class JobRunner:
             raise
         return job_id
 
+    def _enqueue_subscriber(self, q: queue.Queue[dict[str, Any]], event: dict[str, Any]) -> None:
+        try:
+            q.put_nowait(event)
+            return
+        except queue.Full:
+            pass
+
+        if event.get("type") == "download_progress":
+            return
+
+        with q.mutex:
+            evicted = False
+            if q.maxsize > 0 and len(q.queue) >= q.maxsize:
+                for idx, item in enumerate(q.queue):
+                    if isinstance(item, dict) and item.get("type") == "download_progress":
+                        del q.queue[idx]
+                        evicted = True
+                        break
+                if not evicted and q.queue:
+                    q.queue.popleft()
+                    evicted = True
+            q.queue.append(event)
+            if not evicted:
+                q.unfinished_tasks += 1
+            q.not_empty.notify()
+
     def _broadcast(self, event: dict[str, Any]) -> None:
         with self._lock:
             subscribers = list(self._subscribers)
         for q in subscribers:
-            try:
-                q.put_nowait(event)
-            except queue.Full:
-                pass
+            self._enqueue_subscriber(q, event)
 
     def _emit_log(self, level: str, message: str, **extra: Any) -> None:
         payload: dict[str, Any] = {"type": "log", "level": level, "message": message}

@@ -126,3 +126,16 @@ def test_check_browser_cookies_success_and_sqlite_lock(monkeypatch):
     assert locked_res.ok is False
     assert "đóng trình duyệt" in locked_res.message.lower()
     assert "cookies.txt" in locked_res.message
+
+
+def test_check_cookies_file_catches_oserror_in_fallback_parser(tmp_path: Path, monkeypatch):
+    cookie_file = tmp_path / "broken_cookies.txt"
+    cookie_file.write_text("not a netscape header", encoding="utf-8")
+
+    def fail_fallback(_path: Path):
+        raise OSError("Permission denied")
+
+    monkeypatch.setattr("app.cookies._parse_netscape_lines", fail_fallback)
+    res = check_cookies_file(cookie_file)
+    assert res.ok is False
+    assert "Không thể đọc file cookies" in res.message

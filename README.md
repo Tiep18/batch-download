@@ -89,3 +89,13 @@ Trên Windows, Chrome và Edge thường áp dụng mã hóa **App-Bound Encrypt
    - Chọn **Từ file cookies.txt**.
    - Kéo thả file `cookies.txt` vừa lưu vào khung tải lên (file được lưu cục bộ vào thư mục `.secrets/`, đã được gitignore).
    - Bấm **Kiểm tra nhanh trạng thái cookies** để xác nhận số cookie còn hạn cho từng domain trước khi bấm **Bắt đầu**.
+
+## Chạy kiểm thử (Development)
+
+```powershell
+# Backend tests (truyền --basetemp=.pytest_cache/tmp nếu %TEMP% trên Windows gặp lỗi ACL/PermissionError)
+.\.venv\Scripts\python.exe -m pytest -v --basetemp=.pytest_cache/tmp
+
+# Frontend tests & build
+Push-Location frontend; npm test -- --run; npm run build; Pop-Location
+```

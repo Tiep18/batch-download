@@ -153,7 +153,9 @@ export function LiveLogPanel({
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
           <span>Video trong kênh</span>
           <span className="mono-num">
-            {jobStatus.video_index}/{jobStatus.video_total}
+            {jobStatus.video_total > 0
+              ? `${jobStatus.video_index}/${jobStatus.video_total}`
+              : jobStatus.video_index}
           </span>
         </div>
         <Progress

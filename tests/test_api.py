@@ -51,6 +51,14 @@ def test_open_path_rejects_outside_output_dir_and_handles_missing_or_valid(
     assert Path(resp_ok.json()["path"]).resolve() == inside.resolve()
     assert opened == [str(inside.resolve())]
 
+    def fail_startfile(_path: str):
+        raise OSError("No application associated")
+
+    monkeypatch.setattr(os, "startfile", fail_startfile, raising=False)
+    resp_err = client.post("/api/open-path", json={"path": str(inside)})
+    assert resp_err.status_code == 400
+    assert "Không thể mở đường dẫn" in resp_err.json()["detail"]
+
 
 def test_channels_settings_cookies_and_export_excel_endpoints(tmp_path: Path):
     out = tmp_path / "output"
@@ -349,3 +357,10 @@ def test_find_available_port_skips_occupied_port_and_main_binds_localhost(monkey
     assert captured["port"] == 8799
     assert captured["timer_started"] is True
     assert captured["timer_cancelled"] is True
+
+    import pytest
+
+    with pytest.raises(ValueError):
+        find_available_port("127.0.0.1", 0)
+    with pytest.raises(ValueError):
+        find_available_port("127.0.0.1", 65536)

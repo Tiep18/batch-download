@@ -38,7 +38,8 @@ def normalize_platform(extractor_key: str | None, url: str = "") -> str:
         parsed = urlparse(url.strip())
         if parsed.netloc:
             candidates.append(parsed.netloc.lower())
-        candidates.append(url.strip().lower())
+        else:
+            candidates.append(url.strip().lower())
 
     for candidate in candidates:
         for platform, keywords in _PLATFORM_KEYWORDS:
@@ -69,7 +70,9 @@ def sanitize_slug(
 ) -> str:
     """Produce a Windows-safe slug without reserved chars, control chars, or emojis."""
     if not text:
-        return fallback[:max_len]
+        return fallback[:max_len] if max_len > 0 else fallback
+
+    text = unicodedata.normalize("NFC", text)
 
     cleaned = _WINDOWS_RESERVED_CHARS_RE.sub(" ", text)
     filtered_chars: list[str] = []
@@ -97,7 +100,9 @@ def sanitize_slug(
     stem = normalized.split(".", 1)[0].upper()
     if stem in _WINDOWS_RESERVED_NAMES:
         suffix = "_item"
-        if max_len > len(suffix):
+        if max_len <= 0:
+            normalized = f"{normalized}{suffix}"
+        elif max_len > len(suffix):
             normalized = f"{normalized[: max_len - len(suffix)]}{suffix}"
         else:
             normalized = fallback[:max_len]
@@ -167,7 +172,7 @@ def extract_hashtags(title: str, description: str) -> str:
     """Extract unique hashtags from title and description preserving first-seen order."""
     seen: set[str] = set()
     ordered: list[str] = []
-    combined = f"{title or ''}\n{description or ''}"
+    combined = unicodedata.normalize("NFC", f"{title or ''}\n{description or ''}")
     for match in _HASHTAG_RE.finditer(combined):
         tag = match.group(0)
         key = tag.lower()

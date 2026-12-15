@@ -248,3 +248,45 @@ def test_cli_returns_1_on_video_failure_or_excel_error_and_continues(tmp_path: P
     captured = capsys.readouterr()
     assert "Private" in captured.err
     assert "File Excel" in captured.err
+
+
+def test_cli_urls_file_handles_utf8_bom_and_video_start_without_total(tmp_path: Path, capsys):
+    urls_file = tmp_path / "bom_urls.txt"
+    urls_file.write_bytes(
+        b"\xef\xbb\xbf# BOM comment\nhttps://tiktok.com/@bom1\nhttps://youtube.com/@bom2\n"
+    )
+    recorded_urls: list[str] = []
+
+    class FakeService:
+        def process_channel(self, url, on_event=None, **kwargs):
+            recorded_urls.append(url)
+            if on_event is not None:
+                on_event({"type": "video_start", "video_id": "v1", "title": "Clip 1", "index": 1, "total": None})
+            return ChannelProcessResult(
+                channel_key="k",
+                channel_dir=str(tmp_path),
+                processed=1,
+                succeeded=1,
+            )
+
+    code = run_cli(["--urls-file", str(urls_file)], service=FakeService())
+    assert code == 0
+    assert recorded_urls == ["https://tiktok.com/@bom1", "https://youtube.com/@bom2"]
+    out = capsys.readouterr().out
+    assert "[download 1] v1: Clip 1" in out
+    assert "1/None" not in out
+
+
+def test_cli_rejects_negative_sleep_values(tmp_path: Path, capsys):
+    called = False
+
+    class FakeService:
+        def process_channel(self, url, **kwargs):
+            nonlocal called
+            called = True
+            return ChannelProcessResult(channel_key="k", channel_dir=str(tmp_path))
+
+    assert run_cli(["--url", "https://tiktok.com/@a", "--sleep-min", "-1"], service=FakeService()) == 1
+    assert run_cli(["--url", "https://tiktok.com/@a", "--sleep-max", "-0.5"], service=FakeService()) == 1
+    assert called is False
+    assert "không được âm" in capsys.readouterr().err

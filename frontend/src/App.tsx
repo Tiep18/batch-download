@@ -69,6 +69,7 @@ export default function App() {
   const [initError, setInitError] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [activeConfig, setActiveConfig] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [jobStatus, setJobStatus] = useState<JobStatus>(DEFAULT_JOB_STATUS);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [excelLocked, setExcelLocked] = useState<ExcelLockedNotice | null>(null);
@@ -102,9 +103,18 @@ export default function App() {
     try {
       const list = await listChannels();
       setChannels(list);
+    } catch (err) {
+      appendLog(
+        'error',
+        err instanceof ApiError ? err.detail : 'Không thể tải danh sách kênh.',
+      );
     } finally {
       setLoadingChannels(false);
     }
+  }, [appendLog]);
+
+  const updateActiveConfig = useCallback((patch: Partial<AppSettings>) => {
+    setActiveConfig((prev) => ({ ...prev, ...patch }));
   }, []);
 
   const loadChannelDetail = useCallback(async (channelKey: string) => {
@@ -135,6 +145,7 @@ export default function App() {
           return;
         }
         setSettings(loadedSettings);
+        setActiveConfig(loadedSettings);
         setJobStatus(loadedStatus);
         setChannels(loadedChannels);
       } catch (err) {
@@ -234,19 +245,43 @@ export default function App() {
   }, [appendLog, loadChannelDetail, refreshChannels]);
 
   const handleSaveSettings = async (next: AppSettings) => {
+    const prevOutputDir = settings.output_dir.trim();
     const saved = await updateSettings(next);
     setSettings(saved);
+    setActiveConfig(saved);
+    if (saved.output_dir.trim() !== prevOutputDir) {
+      setSelectedChannelKey(null);
+      setChannelDetail(null);
+      setDetailError(null);
+    }
     await refreshChannels();
   };
 
   const handleStartBatchJob = async (payload: BatchJobRequest) => {
     setExcelLocked(null);
+    setActiveConfig((prev) => ({
+      ...prev,
+      quality: payload.quality,
+      sleep_min: payload.sleep_min,
+      sleep_max: payload.sleep_max,
+      cookie_source: payload.cookie_source,
+      cookies_file: payload.cookie_source === 'file' ? payload.cookies_file : prev.cookies_file,
+      cookies_browser:
+        payload.cookie_source === 'browser' ? payload.cookies_browser : prev.cookies_browser,
+    }));
     await startBatchJob(payload);
     appendLog('info', `Đã gửi tác vụ mới (${payload.urls.length} link).`);
   };
 
   const handleCancelJob = async () => {
-    await cancelJob();
+    try {
+      await cancelJob();
+    } catch (err) {
+      appendLog(
+        'error',
+        err instanceof ApiError ? err.detail : 'Không thể hủy tác vụ hiện tại.',
+      );
+    }
   };
 
   const handleRetryExportExcel = async (channelKey: string) => {
@@ -335,6 +370,8 @@ export default function App() {
                   children: (
                     <NewJobTab
                       settings={settings}
+                      activeConfig={activeConfig}
+                      onUpdateActiveConfig={updateActiveConfig}
                       onSaveSettings={handleSaveSettings}
                       jobStatus={jobStatus}
                       logs={logs}
@@ -363,11 +400,14 @@ export default function App() {
                       channelDetail={channelDetail}
                       loadingDetail={loadingDetail}
                       detailError={detailError}
-                      settings={settings}
+                      activeConfig={activeConfig}
+                      excelLocked={excelLocked}
                       jobRunning={jobStatus.running}
                       onRefreshChannels={refreshChannels}
                       onSelectChannel={loadChannelDetail}
                       onSelectiveJobStarted={() => setActiveTab('new-job')}
+                      onRetryExportExcel={(key) => void handleRetryExportExcel(key)}
+                      onDismissExcelLocked={() => setExcelLocked(null)}
                     />
                   ),
                 },

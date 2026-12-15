@@ -145,6 +145,8 @@ def _resolve_status_and_file(
         return "downloaded", inc.local_file
     if prev is not None and _local_file_exists(videos_dir, prev.local_file):
         return "downloaded", prev.local_file
+    if inc is not None and inc.status == "failed":
+        return "failed", None
     if video_id in archive_ids:
         return "skipped_archive", None
 
@@ -197,7 +199,10 @@ def list_channels(output_dir: Path) -> list[ChannelSummary]:
     for entry in output_dir.iterdir():
         if not entry.is_dir():
             continue
-        meta = load_channel_metadata(entry)
+        try:
+            meta = load_channel_metadata(entry)
+        except (OSError, ValueError):
+            continue
         if meta is None:
             continue
 

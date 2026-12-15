@@ -53,3 +53,19 @@ def test_is_path_within_root(tmp_path: Path):
     assert is_path_within_root(inside, out) is True
     assert is_path_within_root(out / ".." / "secret.txt", out) is False
     assert is_path_within_root(outside, out) is False
+
+
+def test_normalize_platform_and_sanitize_slug_nfc_and_max_len_edge_cases():
+    # Path/handle containing 'youtube' on another domain must not misclassify as youtube.
+    assert normalize_platform(None, "https://example.com/@youtube") == "unknown"
+    assert normalize_platform(None, "youtube.com/@creator") == "youtube"
+
+    # NFD decomposed Vietnamese characters should normalize to NFC.
+    nfd_title = "Vie\u0302\u0323t Nam"
+    assert sanitize_slug(nfd_title) == "Vi\u1ec7t_Nam"
+    nfd_tag = "#Vie\u0302\u0323tNam"
+    assert extract_hashtags(nfd_tag, "") == "#Vi\u1ec7tNam"
+
+    # max_len <= 0 means no truncation limit, including empty and reserved names.
+    assert sanitize_slug("", max_len=0, fallback="item") == "item"
+    assert sanitize_slug("CON", max_len=0, fallback="item") == "CON_item"
