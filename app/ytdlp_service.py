@@ -21,6 +21,7 @@ from app.models import (
     BrowserName,
     ChannelMetadata,
     CookieSource,
+    ExportTemplate,
     JobMode,
     QualityPreset,
     VideoRecord,
@@ -31,6 +32,7 @@ from app.storage import (
     append_archive_id,
     get_channel_dir,
     load_channel_metadata,
+    load_settings,
     merge_video_records,
     read_archive_ids,
     save_channel_metadata,
@@ -239,8 +241,13 @@ def _find_downloaded_file(videos_dir: Path, stem: str, captured_paths: list[Path
 class YtDlpService:
     """Wrapper over yt-dlp for metadata scraping, filtering, downloading, and persistence."""
 
-    def __init__(self, ydl_factory: Callable[[dict[str, Any]], Any] | None = None) -> None:
+    def __init__(
+        self,
+        ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
+        settings_dir: Path | None = None,
+    ) -> None:
         self._ydl_factory = ydl_factory or yt_dlp.YoutubeDL
+        self.settings_dir = Path(settings_dir) if settings_dir is not None else None
 
     def _build_base_opts(
         self,
@@ -665,6 +672,7 @@ class YtDlpService:
         channel_name: str,
         channel_url: str,
         incoming_records: list[VideoRecord],
+        default_template: ExportTemplate | None = None,
     ) -> tuple[ChannelMetadata, str | None]:
         videos_dir = channel_dir / "videos"
         videos_dir.mkdir(parents=True, exist_ok=True)
@@ -676,6 +684,7 @@ class YtDlpService:
 
         resolved_name = channel_name or (existing_meta.channel_name if existing_meta else channel_slug)
         resolved_url = channel_url or (existing_meta.channel_url if existing_meta else "")
+        preserved_template = existing_meta.export_template if existing_meta is not None else None
         metadata = ChannelMetadata(
             channel_key=channel_dir.name,
             platform=platform,
@@ -684,12 +693,17 @@ class YtDlpService:
             channel_url=resolved_url,
             updated_at=_now_str(),
             videos=merged_videos,
+            export_template=preserved_template,
         )
         save_channel_metadata(channel_dir, metadata)
 
+        if default_template is None:
+            settings_root = self.settings_dir if self.settings_dir is not None else channel_dir.parent
+            default_template = load_settings(settings_root).export_template
+
         excel_error: str | None = None
         try:
-            export_channel_excel(channel_dir, metadata)
+            export_channel_excel(channel_dir, metadata, default_template=default_template)
         except ExcelLockedError as exc:
             excel_error = str(exc)
 

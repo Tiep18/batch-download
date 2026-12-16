@@ -26,6 +26,7 @@ from app.models import (
     ChannelMetadata,
     ChannelSummary,
     CookieCheckResult,
+    ExportTemplate,
     JobStatus,
     SelectiveDownloadRequest,
 )
@@ -36,8 +37,10 @@ from app.storage import (
     list_channels,
     load_channel_metadata,
     load_settings,
+    save_channel_metadata,
     save_settings,
 )
+from app.ytdlp_service import YtDlpService
 
 _SSE_HEARTBEAT_SECONDS = 15.0
 _SSE_POLL_INTERVAL_SECONDS = 0.05
@@ -51,6 +54,10 @@ class CookieCheckRequest(BaseModel):
 
 class OpenPathRequest(BaseModel):
     path: str
+
+
+class ChannelExportTemplateUpdate(BaseModel):
+    export_template: ExportTemplate | None = None
 
 
 def _resolve_channel_dir(output_dir: Path, channel_key: str) -> tuple[str, Path]:
@@ -117,9 +124,16 @@ def create_app(
 
     state_lock = threading.Lock()
     state: dict[str, Path] = {"output_dir": initial_dir}
-    job_runner = runner if runner is not None else JobRunner(initial_dir)
+    job_runner = (
+        runner
+        if runner is not None
+        else JobRunner(initial_dir, service=YtDlpService(settings_dir=base_output_dir))
+    )
     if runner is not None:
         job_runner.output_dir = initial_dir
+        service = getattr(job_runner, "service", None)
+        if isinstance(service, YtDlpService) and service.settings_dir is None:
+            service.settings_dir = base_output_dir
 
     def _get_active_output_dir() -> Path:
         with state_lock:
@@ -295,8 +309,13 @@ def create_app(
     @app.post("/api/channels/{channel_key}/export-excel")
     def export_excel(channel_key: str) -> dict[str, Any]:
         _, channel_dir, meta = _load_existing_channel(_get_active_output_dir(), channel_key)
+        default_template = load_settings(base_output_dir).export_template
         try:
-            xlsx_path = export_channel_excel(channel_dir, meta)
+            xlsx_path = export_channel_excel(
+                channel_dir,
+                meta,
+                default_template=default_template,
+            )
         except ExcelLockedError as exc:
             raise HTTPException(
                 status_code=423,
@@ -306,6 +325,36 @@ def create_app(
                 ),
             ) from exc
         return {"ok": True, "path": str(xlsx_path)}
+
+    @app.put("/api/channels/{channel_key}/export-template")
+    def update_channel_export_template(
+        channel_key: str,
+        payload: ChannelExportTemplateUpdate,
+    ) -> dict[str, Any]:
+        _, channel_dir, meta = _load_existing_channel(_get_active_output_dir(), channel_key)
+        updated_meta = meta.model_copy(update={"export_template": payload.export_template})
+        save_channel_metadata(channel_dir, updated_meta)
+        default_template = load_settings(base_output_dir).export_template
+        try:
+            xlsx_path = export_channel_excel(
+                channel_dir,
+                updated_meta,
+                default_template=default_template,
+            )
+            return {
+                "metadata": updated_meta,
+                "excel_path": str(xlsx_path),
+                "excel_locked_message": None,
+            }
+        except ExcelLockedError as exc:
+            return {
+                "metadata": updated_meta,
+                "excel_path": None,
+                "excel_locked_message": (
+                    "Không thể ghi file Excel vì file đang được mở trong Excel. "
+                    f"Cấu hình mẫu xuất Excel của kênh đã được lưu; vui lòng đóng file rồi bấm Xuất lại Excel. ({exc})"
+                ),
+            }
 
     assets_dir = dist_dir / "assets"
     if assets_dir.is_dir():

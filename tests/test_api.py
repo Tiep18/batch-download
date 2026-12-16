@@ -5,14 +5,15 @@ import threading
 import time
 from pathlib import Path
 
+import openpyxl
 from fastapi.testclient import TestClient
 
 from app.api import create_app
 from app.excel_exporter import ExcelLockedError
-from app.models import ChannelMetadata, CookieCheckResult, VideoRecord
+from app.models import AppSettings, ChannelMetadata, CookieCheckResult, ExportTemplate, VideoRecord
 from app.runner import JobRunner
 from app.server import find_available_port, main
-from app.storage import save_channel_metadata
+from app.storage import load_channel_metadata, save_channel_metadata, save_settings
 from app.ytdlp_service import ChannelProcessResult
 
 
@@ -364,3 +365,153 @@ def test_find_available_port_skips_occupied_port_and_main_binds_localhost(monkey
         find_available_port("127.0.0.1", 0)
     with pytest.raises(ValueError):
         find_available_port("127.0.0.1", 65536)
+
+
+def test_channel_export_template_endpoint_and_global_fallback_and_locked_excel(
+    tmp_path: Path, monkeypatch
+):
+    out = tmp_path / "output"
+    cdir = out / "tiktok_shop"
+    (cdir / "videos").mkdir(parents=True)
+    (cdir / "videos" / "20260315_v1_clip.mp4").write_bytes(b"mp4")
+
+    # Legacy settings.json and metadata.json without export_template key must still load cleanly.
+    (out / "settings.json").write_text(
+        json.dumps({"output_dir": str(out), "quality": "1080p"}),
+        encoding="utf-8",
+    )
+    (cdir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "channel_key": "tiktok_shop",
+                "platform": "tiktok",
+                "channel_slug": "shop",
+                "channel_name": "Shop",
+                "channel_url": "https://tiktok.com/@shop",
+                "updated_at": "2026-12-15 21:00:00",
+                "videos": {
+                    "v1": {
+                        "video_id": "v1",
+                        "local_file": "20260315_v1_clip.mp4",
+                        "title": "Clip ngắn",
+                        "duration": 30,
+                        "platform": "tiktok",
+                        "status": "downloaded",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    app = create_app(out, tmp_path / ".secrets", tmp_path / "dist")
+    client = TestClient(app)
+
+    assert client.get("/api/settings").json()["export_template"] == {
+        "default_comment": "",
+        "description_suffix": "",
+        "extra_tags": "",
+        "max_duration_seconds": None,
+    }
+    assert client.get("/api/channels/tiktok_shop").json()["export_template"] is None
+
+    # Save global default template via PUT /api/settings
+    global_tpl = {
+        "default_comment": "Global comment",
+        "description_suffix": "Global suffix",
+        "extra_tags": "GlobalTag",
+        "max_duration_seconds": 60,
+    }
+    put_settings = client.put(
+        "/api/settings",
+        json={"output_dir": str(out), "export_template": global_tpl},
+    )
+    assert put_settings.status_code == 200
+    assert put_settings.json()["export_template"] == global_tpl
+
+    # POST /export-excel uses global default_template when channel export_template is None
+    exp_resp = client.post("/api/channels/tiktok_shop/export-excel")
+    assert exp_resp.status_code == 200
+    wb = openpyxl.load_workbook(cdir / "tiktok_shop.xlsx")
+    ws = wb["Videos"]
+    assert ws.cell(2, 3).value == "Global suffix"
+    assert ws.cell(2, 4).value == "GlobalTag"
+    assert ws.cell(2, 5).value == "Global comment"
+
+    # PUT /export-template sets per-channel override and re-exports Excel
+    channel_tpl = {
+        "default_comment": "Channel comment",
+        "description_suffix": "Channel suffix",
+        "extra_tags": "ChannelTag",
+        "max_duration_seconds": 20,
+    }
+    put_tpl = client.put(
+        "/api/channels/tiktok_shop/export-template",
+        json={"export_template": channel_tpl},
+    )
+    assert put_tpl.status_code == 200
+    body = put_tpl.json()
+    assert body["metadata"]["export_template"] == channel_tpl
+    assert body["excel_path"] == str(cdir / "tiktok_shop.xlsx")
+    assert body["excel_locked_message"] is None
+
+    wb_override = openpyxl.load_workbook(cdir / "tiktok_shop.xlsx")
+    assert wb_override["Videos"].max_row == 1  # duration 30 > 20 moved to Skipped
+    assert wb_override["Skipped"].cell(2, 6).value == "Vượt thời lượng tối đa (30s > 20s)"
+
+    # Locked Excel still persists metadata.json and returns HTTP 200 with excel_locked_message
+    monkeypatch.setattr(
+        "app.api.export_channel_excel",
+        lambda *a, **kw: (_ for _ in ()).throw(ExcelLockedError("File locked by Excel")),
+    )
+    locked_tpl = {
+        "default_comment": "Saved even when locked",
+        "description_suffix": "",
+        "extra_tags": "",
+        "max_duration_seconds": 45,
+    }
+    locked_resp = client.put(
+        "/api/channels/tiktok_shop/export-template",
+        json={"export_template": locked_tpl},
+    )
+    assert locked_resp.status_code == 200
+    locked_body = locked_resp.json()
+    assert locked_body["metadata"]["export_template"] == locked_tpl
+    assert locked_body["excel_path"] is None
+    assert locked_body["excel_locked_message"]
+    persisted = load_channel_metadata(cdir)
+    assert persisted is not None
+    assert persisted.export_template == ExportTemplate(**locked_tpl)
+
+    # Clearing export_template back to null persists None (even when locked)
+    clear_resp = client.put(
+        "/api/channels/tiktok_shop/export-template",
+        json={"export_template": None},
+    )
+    assert clear_resp.status_code == 200
+    assert clear_resp.json()["metadata"]["export_template"] is None
+    persisted_cleared = load_channel_metadata(cdir)
+    assert persisted_cleared is not None
+    assert persisted_cleared.export_template is None
+
+    assert (
+        client.put(
+            "/api/channels/missing/export-template",
+            json={"export_template": None},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.put(
+            "/api/channels/tiktok_shop/export-template",
+            json={"export_template": {"max_duration_seconds": 0}},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            "/api/channels/tiktok_shop/export-template",
+            json={"export_template": {"max_duration_seconds": 86401}},
+        ).status_code
+        == 422
+    )

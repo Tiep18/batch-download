@@ -6,12 +6,13 @@ from typing import Any
 
 import openpyxl
 
-from app.models import ChannelMetadata, VideoRecord
+from app.models import AppSettings, ChannelMetadata, ExportTemplate, VideoRecord
 from app.storage import (
     append_archive_id,
     load_channel_metadata,
     read_archive_ids,
     save_channel_metadata,
+    save_settings,
 )
 from app.ytdlp_service import (
     ChannelProcessResult,
@@ -729,3 +730,157 @@ def test_download_progress_is_throttled_but_always_emits_finished(tmp_path: Path
     finished_events = [e for e in prog_events if e.get("status") == "finished"]
     assert 1 <= len(downloading_events) <= 3
     assert len(finished_events) == 1
+
+
+def test_rescrape_preserves_channel_export_template_and_applies_global_fallback(tmp_path: Path):
+    settings_dir = tmp_path / "base"
+    out_dir = tmp_path / "active_output"
+    settings_dir.mkdir()
+    out_dir.mkdir()
+
+    global_tpl = ExportTemplate(
+        default_comment="Global comment",
+        description_suffix="Global suffix",
+        extra_tags="GlobalTag",
+        max_duration_seconds=60,
+    )
+    save_settings(
+        settings_dir,
+        AppSettings(output_dir=str(out_dir), export_template=global_tpl),
+    )
+
+    # Channel 1: already has a custom export_template in metadata.json
+    c1_url = "https://www.tiktok.com/@shop_custom"
+    c1_dir = out_dir / "tiktok_shop_custom"
+    (c1_dir / "videos").mkdir(parents=True)
+    (c1_dir / "videos" / "20260315_v1_Clip_1.mp4").write_bytes(b"mp4")
+    custom_tpl = ExportTemplate(
+        default_comment="Custom comment",
+        description_suffix="Custom suffix",
+        extra_tags="CustomTag",
+        max_duration_seconds=120,
+    )
+    save_channel_metadata(
+        c1_dir,
+        ChannelMetadata(
+            channel_key="tiktok_shop_custom",
+            platform="tiktok",
+            channel_slug="shop_custom",
+            channel_name="Shop Custom",
+            channel_url=c1_url,
+            updated_at="2026-03-15 10:00:00",
+            export_template=custom_tpl,
+            videos={
+                "v1": VideoRecord(
+                    video_id="v1",
+                    local_file="20260315_v1_Clip_1.mp4",
+                    title="Clip 1",
+                    duration=90,
+                    upload_date="2026-03-15",
+                    platform="tiktok",
+                    status="downloaded",
+                )
+            },
+        ),
+    )
+
+    # Channel 2: has export_template=None, should fall back to global_tpl from settings_dir
+    c2_url = "https://www.tiktok.com/@shop_default"
+    c2_dir = out_dir / "tiktok_shop_default"
+    (c2_dir / "videos").mkdir(parents=True)
+    (c2_dir / "videos" / "20260315_v2_Clip_2.mp4").write_bytes(b"mp4")
+    save_channel_metadata(
+        c2_dir,
+        ChannelMetadata(
+            channel_key="tiktok_shop_default",
+            platform="tiktok",
+            channel_slug="shop_default",
+            channel_name="Shop Default",
+            channel_url=c2_url,
+            updated_at="2026-03-15 10:00:00",
+            export_template=None,
+            videos={
+                "v2": VideoRecord(
+                    video_id="v2",
+                    local_file="20260315_v2_Clip_2.mp4",
+                    title="Clip 2",
+                    duration=45,
+                    upload_date="2026-03-15",
+                    platform="tiktok",
+                    status="downloaded",
+                )
+            },
+        ),
+    )
+
+    info_map = {
+        c1_url: {
+            "_type": "playlist",
+            "extractor_key": "TikTokUser",
+            "uploader_id": "shop_custom",
+            "channel": "Shop Custom",
+            "entries": [
+                {
+                    "id": "v1",
+                    "title": "Clip 1",
+                    "duration": 90,
+                    "upload_date": "20260315",
+                    "view_count": 200,
+                    "webpage_url": f"{c1_url}/video/v1",
+                }
+            ],
+        },
+        c2_url: {
+            "_type": "playlist",
+            "extractor_key": "TikTokUser",
+            "uploader_id": "shop_default",
+            "channel": "Shop Default",
+            "entries": [
+                {
+                    "id": "v2",
+                    "title": "Clip 2",
+                    "duration": 45,
+                    "upload_date": "20260315",
+                    "view_count": 300,
+                    "webpage_url": f"{c2_url}/video/v2",
+                }
+            ],
+        },
+    }
+
+    service = YtDlpService(
+        ydl_factory=lambda opts: FakeYdl(opts, info_map=info_map),
+        settings_dir=settings_dir,
+    )
+    res1 = service.process_channel(c1_url, out_dir, mode="metadata")
+    assert res1.succeeded == 1
+    meta1 = load_channel_metadata(c1_dir)
+    assert meta1 is not None
+    assert meta1.export_template == custom_tpl
+
+    wb1 = openpyxl.load_workbook(c1_dir / "tiktok_shop_custom.xlsx")
+    ws1 = wb1["Videos"]
+    assert ws1.max_row == 2  # 90s <= 120s custom max_duration_seconds
+    assert ws1.cell(2, 3).value == "Custom suffix"
+    assert ws1.cell(2, 4).value == "CustomTag"
+    assert ws1.cell(2, 5).value == "Custom comment"
+
+    res2 = service.process_channel(c2_url, out_dir, mode="metadata")
+    assert res2.succeeded == 1
+    meta2 = load_channel_metadata(c2_dir)
+    assert meta2 is not None
+    assert meta2.export_template is None
+
+    wb2 = openpyxl.load_workbook(c2_dir / "tiktok_shop_default.xlsx")
+    ws2 = wb2["Videos"]
+    assert ws2.max_row == 2
+    assert ws2.cell(2, 3).value == "Global suffix"
+    assert ws2.cell(2, 4).value == "GlobalTag"
+    assert ws2.cell(2, 5).value == "Global comment"
+
+    # download_selected also preserves channel export_template
+    dl_res = service.download_selected(c1_dir, ["v1"])
+    assert dl_res.succeeded == 1
+    meta1_after_dl = load_channel_metadata(c1_dir)
+    assert meta1_after_dl is not None
+    assert meta1_after_dl.export_template == custom_tpl

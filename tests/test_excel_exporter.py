@@ -9,8 +9,10 @@ from app.excel_exporter import (
     ExcelLockedError,
     build_handle_tt_fields,
     export_channel_excel,
+    is_ready_mp4,
+    resolve_export_template,
 )
-from app.models import ChannelMetadata, VideoRecord
+from app.models import ChannelMetadata, ExportTemplate, VideoRecord
 
 
 def test_export_excel_creates_handle_tt_videos_skipped_and_summary_sheets(tmp_path: Path):
@@ -254,3 +256,129 @@ def test_export_excel_raises_locked_error_and_cleans_tmp(tmp_path: Path, monkeyp
     assert not (cdir / "tiktok_shop.xlsx.tmp").exists()
     assert existing_xlsx.read_bytes() == b"original-xlsx"
     assert metadata_file.read_text(encoding="utf-8") == '{"keep": true}'
+
+
+def test_build_handle_tt_fields_applies_suffix_and_extra_tags_with_dedup_and_limit():
+    short_rec = VideoRecord(
+        video_id="v_short",
+        platform="tiktok",
+        local_file="short.mp4",
+        title="Mẹo làm hoa cườm #HoaCuom #Handmade",
+        description="",
+        status="downloaded",
+    )
+    long_tags = ", ".join(f"#ExtraTag{i:02d}_abcdefghij" for i in range(40))
+    tpl = ExportTemplate(
+        default_comment="Mua nguyên liệu tại https://shop.vn",
+        description_suffix="Theo dõi kênh để xem phần tiếp theo!",
+        extra_tags=f"#hoacuom, #HANDMADE, ShopVN, <bad>, bad>tag, {long_tags}",
+    )
+
+    title, description, tags = build_handle_tt_fields(short_rec, template=tpl)
+    assert title == "Mẹo làm hoa cườm"
+    assert description == "Theo dõi kênh để xem phần tiếp theo!"
+    assert "#" not in tags
+    assert "<" not in tags and ">" not in tags
+    assert "bad" not in tags.lower()
+    tag_items = [t.strip() for t in tags.split(",")]
+    assert tag_items[:3] == ["HoaCuom", "Handmade", "ShopVN"]
+    assert len({t.casefold() for t in tag_items}) == len(tag_items)
+    assert len(tags) <= 500
+
+    long_rec = VideoRecord(
+        video_id="v_long",
+        platform="youtube",
+        local_file="long.mp4",
+        title="Tiêu đề gốc",
+        description=(
+            "Đây là mô tả dài hơn một trăm ký tự để đảm bảo nội dung chính nằm ở cột description "
+            "khi xuất sang Handle TT và giữ nguyên phần thân. #VideoTag"
+        ),
+        status="downloaded",
+    )
+    l_title, l_desc, l_tags = build_handle_tt_fields(long_rec, template=tpl)
+    assert len(l_title) <= 100
+    assert l_desc.endswith("\n\nTheo dõi kênh để xem phần tiếp theo!")
+    assert l_tags.startswith("VideoTag, hoacuom, HANDMADE, ShopVN")
+    assert len(l_tags) <= 500
+
+
+def test_export_excel_filters_max_duration_writes_comment_and_resolves_template(tmp_path: Path):
+    cdir = tmp_path / "tiktok_shop"
+    cdir.mkdir(parents=True)
+
+    rec_ok = VideoRecord(
+        video_id="v_ok",
+        local_file="20260301_v_ok_clip.mp4",
+        title="Clip ngắn vừa đủ",
+        duration=60,
+        upload_date="2026-03-01",
+        status="downloaded",
+        platform="tiktok",
+        webpage_url="https://tiktok.com/@shop/video/v_ok",
+    )
+    rec_too_long = VideoRecord(
+        video_id="v_long",
+        local_file="20260302_v_long_clip.mp4",
+        title="Clip quá dài",
+        duration=95,
+        upload_date="2026-03-02",
+        status="downloaded",
+        platform="tiktok",
+        webpage_url="https://tiktok.com/@shop/video/v_long",
+    )
+    assert is_ready_mp4(rec_ok, max_duration_seconds=60) is True
+    assert is_ready_mp4(rec_too_long, max_duration_seconds=60) is False
+
+    default_tpl = ExportTemplate(
+        default_comment="=DEFAULT_FORMULA_SAFE",
+        description_suffix="Hậu tố mặc định",
+        extra_tags="GlobalTag",
+        max_duration_seconds=60,
+    )
+    channel_tpl = ExportTemplate(
+        default_comment="=CHANNEL_COMMENT",
+        description_suffix="Hậu tố riêng",
+        extra_tags="ChannelTag",
+        max_duration_seconds=60,
+    )
+
+    assert resolve_export_template(None, default_tpl) == default_tpl
+    assert resolve_export_template(channel_tpl, default_tpl) == channel_tpl
+    assert resolve_export_template(None, None) == ExportTemplate()
+
+    # Fallback to default_template when channel export_template is None
+    meta_default = ChannelMetadata(
+        channel_key="tiktok_shop",
+        platform="tiktok",
+        channel_slug="shop",
+        channel_name="Shop",
+        channel_url="https://tiktok.com/@shop",
+        updated_at="2026-12-16 10:00:00",
+        videos={"v_ok": rec_ok, "v_long": rec_too_long},
+        export_template=None,
+    )
+    xlsx_path = export_channel_excel(cdir, meta_default, default_template=default_tpl)
+    wb = openpyxl.load_workbook(xlsx_path)
+    ws = wb["Videos"]
+    assert ws.max_row == 2
+    assert ws.cell(2, 1).value == "20260301_v_ok_clip.mp4"
+    assert ws.cell(2, 3).value == "Hậu tố mặc định"
+    assert ws.cell(2, 4).value == "GlobalTag"
+    assert ws.cell(2, 5).value == "=DEFAULT_FORMULA_SAFE"
+    assert ws.cell(2, 5).data_type == "s"
+
+    skipped_ws = wb["Skipped"]
+    assert skipped_ws.max_row == 2
+    assert skipped_ws.cell(2, 1).value == "v_long"
+    assert skipped_ws.cell(2, 6).value == "Vượt thời lượng tối đa (95s > 60s)"
+
+    # Channel export_template overrides default_template
+    meta_override = meta_default.model_copy(update={"export_template": channel_tpl})
+    export_channel_excel(cdir, meta_override, default_template=default_tpl)
+    wb2 = openpyxl.load_workbook(xlsx_path)
+    ws2 = wb2["Videos"]
+    assert ws2.cell(2, 3).value == "Hậu tố riêng"
+    assert ws2.cell(2, 4).value == "ChannelTag"
+    assert ws2.cell(2, 5).value == "=CHANNEL_COMMENT"
+    assert ws2.cell(2, 5).data_type == "s"

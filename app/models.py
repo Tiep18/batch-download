@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 DownloadStatus = Literal["downloaded", "metadata_only", "skipped_archive", "failed"]
 QualityPreset = Literal["best", "1080p", "720p", "480p"]
@@ -12,6 +12,29 @@ JobMode = Literal["metadata", "download"]
 YoutubeScope = Literal["shorts", "all"]
 CookieSource = Literal["none", "file", "browser"]
 BrowserName = Literal["chrome", "edge", "firefox"]
+
+
+class ExportTemplate(BaseModel):
+    default_comment: str = ""
+    description_suffix: str = ""
+    extra_tags: str = ""
+    max_duration_seconds: int | None = Field(default=None, ge=1, le=86400)
+
+    @field_validator("default_comment", "description_suffix", "extra_tags", mode="before")
+    @classmethod
+    def _normalize_text_field(cls, value: Any) -> Any:
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            return value.replace("\r\n", "\n").strip()
+        return value
+
+    @field_validator("max_duration_seconds", mode="before")
+    @classmethod
+    def _normalize_max_duration(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
 
 class AppSettings(BaseModel):
@@ -23,6 +46,14 @@ class AppSettings(BaseModel):
     cookie_source: CookieSource = "none"
     cookies_file: str | None = None
     cookies_browser: BrowserName | None = None
+    export_template: ExportTemplate = Field(default_factory=ExportTemplate)
+
+    @field_validator("export_template", mode="before")
+    @classmethod
+    def _default_export_template_when_null(cls, value: Any) -> Any:
+        if value is None:
+            return ExportTemplate()
+        return value
 
 
 class VideoRecord(BaseModel):
@@ -53,6 +84,7 @@ class ChannelMetadata(BaseModel):
     channel_url: str
     updated_at: str
     videos: dict[str, VideoRecord] = Field(default_factory=dict)
+    export_template: ExportTemplate | None = None
 
 
 class BatchJobRequest(BaseModel):

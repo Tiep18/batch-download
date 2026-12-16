@@ -13,7 +13,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from app.models import ChannelMetadata, VideoRecord
+from app.models import ChannelMetadata, ExportTemplate, VideoRecord
 from app.naming import extract_hashtags, sanitize_slug
 
 EXCEL_COLUMNS: list[str] = [
@@ -84,21 +84,49 @@ def _resolve_workbook_stem(metadata: ChannelMetadata) -> str:
     return sanitize_slug(raw, max_len=100, fallback="channel")
 
 
-def is_ready_mp4(rec: VideoRecord) -> bool:
-    """Return True if the record has a downloaded `.mp4` file ready for video publishing."""
-    return (
+def resolve_export_template(
+    channel_template: ExportTemplate | None,
+    default_template: ExportTemplate | None,
+) -> ExportTemplate:
+    """Return per-channel template if set, otherwise fall back to global default or empty template."""
+    if channel_template is not None:
+        return channel_template
+    if default_template is not None:
+        return default_template
+    return ExportTemplate()
+
+
+def is_ready_mp4(rec: VideoRecord, max_duration_seconds: int | None = None) -> bool:
+    """Return True if the record has a downloaded `.mp4` file within any max duration limit."""
+    if not (
         rec.status == "downloaded"
         and bool(rec.local_file)
         and rec.local_file.strip().lower().endswith(".mp4")
-    )
+    ):
+        return False
+    if (
+        max_duration_seconds is not None
+        and rec.duration is not None
+        and rec.duration > max_duration_seconds
+    ):
+        return False
+    return True
 
 
-def _skip_reason(rec: VideoRecord) -> str:
+def _skip_reason(rec: VideoRecord, max_duration_seconds: int | None = None) -> str:
     if rec.status == "downloaded":
         suffix = Path(rec.local_file or "").suffix.lower()
-        if suffix:
+        if suffix == ".mp4":
+            if (
+                max_duration_seconds is not None
+                and rec.duration is not None
+                and rec.duration > max_duration_seconds
+            ):
+                return f"Vượt thời lượng tối đa ({rec.duration}s > {max_duration_seconds}s)"
+        elif suffix:
             return f"Không phải file video .mp4 ({suffix})"
-        return "Thiếu tên file video .mp4"
+        else:
+            return "Thiếu tên file video .mp4"
     if rec.status == "metadata_only":
         return "Chưa tải video (metadata_only)"
     if rec.status == "skipped_archive":
@@ -106,15 +134,29 @@ def _skip_reason(rec: VideoRecord) -> str:
     return "Tải video thất bại"
 
 
-def _sorted_ready_records(metadata: ChannelMetadata) -> list[VideoRecord]:
-    ready = [rec for rec in metadata.videos.values() if is_ready_mp4(rec)]
+def _sorted_ready_records(
+    metadata: ChannelMetadata,
+    max_duration_seconds: int | None = None,
+) -> list[VideoRecord]:
+    ready = [
+        rec
+        for rec in metadata.videos.values()
+        if is_ready_mp4(rec, max_duration_seconds=max_duration_seconds)
+    ]
     # Oldest -> newest so episodic content (Part 1, Part 2, ...) queues in chronological order.
     ready.sort(key=lambda rec: (0 if rec.upload_date else 1, rec.upload_date or "", rec.video_id))
     return ready
 
 
-def _sorted_skipped_records(metadata: ChannelMetadata) -> list[VideoRecord]:
-    skipped = [rec for rec in metadata.videos.values() if not is_ready_mp4(rec)]
+def _sorted_skipped_records(
+    metadata: ChannelMetadata,
+    max_duration_seconds: int | None = None,
+) -> list[VideoRecord]:
+    skipped = [
+        rec
+        for rec in metadata.videos.values()
+        if not is_ready_mp4(rec, max_duration_seconds=max_duration_seconds)
+    ]
     skipped.sort(key=lambda rec: rec.video_id)
     skipped.sort(key=lambda rec: rec.upload_date or "", reverse=True)
     return skipped
@@ -127,17 +169,39 @@ def _strip_hashtags(text: str) -> str:
     return "\n".join(non_empty).strip()
 
 
+def _split_tag_tokens(raw_tags: str) -> list[str]:
+    tokens: list[str] = []
+    for chunk in raw_tags.split(","):
+        stripped_chunk = chunk.strip()
+        if not stripped_chunk:
+            continue
+        if "#" in stripped_chunk and re.search(r"(?:^|\s)#", stripped_chunk):
+            parts = re.split(r"\s+(?=#)", stripped_chunk)
+        else:
+            parts = [stripped_chunk]
+        for part in parts:
+            cleaned = part.strip().lstrip("#").strip()
+            if cleaned:
+                tokens.append(cleaned)
+    return tokens
+
+
 def _fit_youtube_tags(raw_tags: str) -> str:
-    tokens = [tag.strip().lstrip("#").strip() for tag in raw_tags.split(",") if tag.strip().lstrip("#").strip()]
+    tokens = _split_tag_tokens(raw_tags)
     selected: list[str] = []
+    seen: set[str] = set()
     used = 0
     for tag in tokens:
         if "<" in tag or ">" in tag:
             continue
+        key = tag.casefold()
+        if key in seen:
+            continue
         piece_len = len(tag) + 2 if any(ch.isspace() for ch in tag) else len(tag)
-        added_len = piece_len if not selected else piece_len + 1
+        added_len = piece_len if not selected else piece_len + 2
         if used + added_len > _YOUTUBE_MAX_TAGS_LEN:
             break
+        seen.add(key)
         selected.append(tag)
         used += added_len
     return ", ".join(selected)
@@ -160,7 +224,10 @@ def _derive_short_title(clean_body: str, fallback_title: str) -> str:
     return f"{prefix.strip()}…"
 
 
-def build_handle_tt_fields(rec: VideoRecord) -> tuple[str, str, str]:
+def build_handle_tt_fields(
+    rec: VideoRecord,
+    template: ExportTemplate | None = None,
+) -> tuple[str, str, str]:
     """Build clean `(title, description, tag)` columns compatible with Handle TT."""
     raw_desc = _clean_text(rec.description).strip()
     raw_title = _clean_text(rec.title).strip()
@@ -171,21 +238,26 @@ def build_handle_tt_fields(rec: VideoRecord) -> tuple[str, str, str]:
     )
     if not raw_hashtags and raw_title:
         raw_hashtags = extract_hashtags(raw_title, "")
-    tag_text = _fit_youtube_tags(raw_hashtags)
+
+    extra_tags = _clean_text(template.extra_tags).strip() if template is not None else ""
+    combined_tags = ", ".join(part for part in (raw_hashtags, extra_tags) if part)
+    tag_text = _fit_youtube_tags(combined_tags)
 
     clean_desc = _strip_hashtags(raw_desc)
     clean_title = _strip_hashtags(raw_title)
     body = clean_desc or _TRUNCATED_TAIL_RE.sub("", clean_title).strip()
+    suffix = _clean_text(template.description_suffix).strip() if template is not None else ""
 
     if not body:
         fallback = tag_text.split(",")[0].strip() if tag_text else (rec.video_id or "Video")
-        return fallback[:_YOUTUBE_MAX_TITLE_LEN], "", tag_text
+        return fallback[:_YOUTUBE_MAX_TITLE_LEN], suffix, tag_text
 
     if len(body) <= _YOUTUBE_MAX_TITLE_LEN:
-        return body, "", tag_text
+        return body, suffix, tag_text
 
     derived_title = _derive_short_title(body, clean_title)
-    return derived_title, body, tag_text
+    description = f"{body}\n\n{suffix}" if suffix else body
+    return derived_title, description, tag_text
 
 
 def _apply_column_widths(ws: Worksheet, min_width: int = _MIN_COL_WIDTH, max_width: int = _MAX_COL_WIDTH) -> None:
@@ -204,7 +276,11 @@ def _apply_column_widths(ws: Worksheet, min_width: int = _MIN_COL_WIDTH, max_wid
         ws.column_dimensions[col_letter].width = width
 
 
-def _write_videos_sheet(ws: Worksheet, records: list[VideoRecord]) -> None:
+def _write_videos_sheet(
+    ws: Worksheet,
+    records: list[VideoRecord],
+    template: ExportTemplate | None = None,
+) -> None:
     ws.title = "Videos"
     ws.append(EXCEL_COLUMNS)
     for cell in ws[1]:
@@ -213,19 +289,20 @@ def _write_videos_sheet(ws: Worksheet, records: list[VideoRecord]) -> None:
         cell.alignment = _HEADER_ALIGNMENT
 
     ws.freeze_panes = "A2"
+    default_comment = _clean_text(template.default_comment).strip() if template is not None else ""
 
     for row_idx, rec in enumerate(records, start=2):
         local_file = _clean_text(rec.local_file).strip()
         file_link_target = f"videos/{local_file.lstrip('/')}" if local_file else None
         source_url = _clean_text(rec.webpage_url)
-        title, description, tag = build_handle_tt_fields(rec)
+        title, description, tag = build_handle_tt_fields(rec, template=template)
 
         row_values: list[Any] = [
             local_file or None,
             title,
             description,
             tag,
-            "",
+            default_comment,
             file_link_target,
             _clean_text(rec.upload_date) or None,
             rec.duration,
@@ -263,7 +340,11 @@ def _write_videos_sheet(ws: Worksheet, records: list[VideoRecord]) -> None:
     _apply_column_widths(ws)
 
 
-def _write_skipped_sheet(ws: Worksheet, records: list[VideoRecord]) -> None:
+def _write_skipped_sheet(
+    ws: Worksheet,
+    records: list[VideoRecord],
+    max_duration_seconds: int | None = None,
+) -> None:
     ws.append(SKIPPED_COLUMNS)
     for cell in ws[1]:
         cell.font = _HEADER_FONT
@@ -280,7 +361,7 @@ def _write_skipped_sheet(ws: Worksheet, records: list[VideoRecord]) -> None:
             _clean_text(rec.title),
             _clean_text(rec.upload_date) or None,
             rec.status,
-            _skip_reason(rec),
+            _skip_reason(rec, max_duration_seconds=max_duration_seconds),
             _clean_text(rec.error_note),
             source_url or None,
         ]
@@ -340,21 +421,36 @@ def _write_summary_sheet(
     _apply_column_widths(ws, min_width=18, max_width=65)
 
 
-def export_channel_excel(channel_dir: Path, metadata: ChannelMetadata) -> Path:
+def export_channel_excel(
+    channel_dir: Path,
+    metadata: ChannelMetadata,
+    default_template: ExportTemplate | None = None,
+) -> Path:
     """Export `metadata` into `<channel_dir>/<channel_key>.xlsx` atomically."""
     channel_dir.mkdir(parents=True, exist_ok=True)
     stem = _resolve_workbook_stem(metadata)
     xlsx_path = channel_dir / f"{stem}.xlsx"
     tmp_path = channel_dir / f"{stem}.xlsx.tmp"
 
+    effective_template = resolve_export_template(metadata.export_template, default_template)
     all_records = list(metadata.videos.values())
-    ready_records = _sorted_ready_records(metadata)
-    skipped_records = _sorted_skipped_records(metadata)
+    ready_records = _sorted_ready_records(
+        metadata,
+        max_duration_seconds=effective_template.max_duration_seconds,
+    )
+    skipped_records = _sorted_skipped_records(
+        metadata,
+        max_duration_seconds=effective_template.max_duration_seconds,
+    )
 
     wb = openpyxl.Workbook()
-    _write_videos_sheet(wb.active, ready_records)
+    _write_videos_sheet(wb.active, ready_records, template=effective_template)
     skipped_ws = wb.create_sheet(title="Skipped")
-    _write_skipped_sheet(skipped_ws, skipped_records)
+    _write_skipped_sheet(
+        skipped_ws,
+        skipped_records,
+        max_duration_seconds=effective_template.max_duration_seconds,
+    )
     summary_ws = wb.create_sheet(title="Summary")
     _write_summary_sheet(summary_ws, metadata, all_records, len(ready_records), len(skipped_records))
 
