@@ -238,10 +238,10 @@ def test_limit_counts_archived_videos_and_updates_metrics_without_backfill(tmp_p
     wb = openpyxl.load_workbook(channel_dir / "tiktok_shop_a.xlsx")
     ws = wb["Videos"]
     assert ws.max_row == 3
-    assert ws.cell(2, 1).value == "v4"
-    assert ws.cell(2, 9).value == 999
-    assert ws.cell(3, 1).value == "v3"
-    assert ws.cell(3, 9).value == 888
+    assert ws.cell(2, 13).value == "v3"
+    assert ws.cell(2, 9).value == 888
+    assert ws.cell(3, 13).value == "v4"
+    assert ws.cell(3, 9).value == 999
 
 
 def test_pinned_old_videos_do_not_abort_before_five_consecutive(tmp_path: Path):

@@ -1,8 +1,9 @@
-"""Excel workbook exporter for per-channel video metadata and summaries."""
+"""Excel workbook exporter for per-channel video metadata and Handle TT-ready queues."""
 
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -13,41 +14,57 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from app.models import ChannelMetadata, VideoRecord
-from app.naming import sanitize_slug
+from app.naming import extract_hashtags, sanitize_slug
 
 EXCEL_COLUMNS: list[str] = [
-    "Video ID",
-    "Tên file video",
+    "video_filename",
+    "title",
+    "description",
+    "tag",
+    "comment",
     "Link mở file",
-    "Tiêu đề",
-    "Mô tả / Caption",
-    "Hashtags",
     "Ngày đăng",
     "Thời lượng (giây)",
     "Lượt xem",
     "Lượt thích",
-    "Bình luận",
+    "Lượt bình luận",
     "Chia sẻ",
+    "Video ID",
     "Nền tảng",
     "Tên kênh / User",
     "Link gốc",
+]
+
+SKIPPED_COLUMNS: list[str] = [
+    "Video ID",
+    "Tên file",
+    "Tiêu đề",
+    "Ngày đăng",
     "Trạng thái tải",
+    "Lý do bỏ qua",
     "Ghi chú lỗi",
-    "Thời điểm quét",
+    "Link gốc",
 ]
 
 _NUMERIC_COLUMN_INDICES = frozenset({8, 9, 10, 11, 12})
-_DESCRIPTION_COLUMN_INDEX = 5
-_FILE_LINK_COLUMN_INDEX = 3
-_SOURCE_LINK_COLUMN_INDEX = 15
+_WRAP_COLUMN_INDICES = frozenset({2, 3, 4, 5})
+_FILE_LINK_COLUMN_INDEX = 6
+_SOURCE_LINK_COLUMN_INDEX = 16
+_SKIPPED_LINK_COLUMN_INDEX = 8
 _MIN_COL_WIDTH = 12
 _MAX_COL_WIDTH = 55
+_YOUTUBE_MAX_TITLE_LEN = 100
+_YOUTUBE_MAX_TAGS_LEN = 500
 
 _HEADER_FONT = Font(bold=True)
 _HEADER_FILL = PatternFill(fill_type="solid", start_color="EEF2F7", end_color="EEF2F7")
 _HEADER_ALIGNMENT = Alignment(vertical="center")
 _TOP_ALIGNMENT = Alignment(vertical="top")
 _WRAP_TOP_ALIGNMENT = Alignment(wrap_text=True, vertical="top")
+
+_INLINE_HASHTAG_RE = re.compile(r"(?<!\S)#[\w\u00C0-\u1EF9]+(?:\.{2,}|…)?")
+_TRUNCATED_TAIL_RE = re.compile(r"(?:\.{2,}|…)+\s*$")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 
 class ExcelLockedError(PermissionError):
@@ -67,10 +84,108 @@ def _resolve_workbook_stem(metadata: ChannelMetadata) -> str:
     return sanitize_slug(raw, max_len=100, fallback="channel")
 
 
-def _sorted_records(metadata: ChannelMetadata) -> list[VideoRecord]:
-    records = sorted(metadata.videos.values(), key=lambda rec: rec.video_id)
-    records.sort(key=lambda rec: rec.upload_date or "", reverse=True)
-    return records
+def is_ready_mp4(rec: VideoRecord) -> bool:
+    """Return True if the record has a downloaded `.mp4` file ready for video publishing."""
+    return (
+        rec.status == "downloaded"
+        and bool(rec.local_file)
+        and rec.local_file.strip().lower().endswith(".mp4")
+    )
+
+
+def _skip_reason(rec: VideoRecord) -> str:
+    if rec.status == "downloaded":
+        suffix = Path(rec.local_file or "").suffix.lower()
+        if suffix:
+            return f"Không phải file video .mp4 ({suffix})"
+        return "Thiếu tên file video .mp4"
+    if rec.status == "metadata_only":
+        return "Chưa tải video (metadata_only)"
+    if rec.status == "skipped_archive":
+        return "Đã bỏ qua theo archive (chưa có file trong lần quét)"
+    return "Tải video thất bại"
+
+
+def _sorted_ready_records(metadata: ChannelMetadata) -> list[VideoRecord]:
+    ready = [rec for rec in metadata.videos.values() if is_ready_mp4(rec)]
+    # Oldest -> newest so episodic content (Part 1, Part 2, ...) queues in chronological order.
+    ready.sort(key=lambda rec: (0 if rec.upload_date else 1, rec.upload_date or "", rec.video_id))
+    return ready
+
+
+def _sorted_skipped_records(metadata: ChannelMetadata) -> list[VideoRecord]:
+    skipped = [rec for rec in metadata.videos.values() if not is_ready_mp4(rec)]
+    skipped.sort(key=lambda rec: rec.video_id)
+    skipped.sort(key=lambda rec: rec.upload_date or "", reverse=True)
+    return skipped
+
+
+def _strip_hashtags(text: str) -> str:
+    without_tags = _INLINE_HASHTAG_RE.sub("", text)
+    lines = [re.sub(r"[ \t]{2,}", " ", line).strip() for line in without_tags.splitlines()]
+    non_empty = [line for line in lines if line]
+    return "\n".join(non_empty).strip()
+
+
+def _fit_youtube_tags(raw_tags: str) -> str:
+    tokens = [tag.strip().lstrip("#").strip() for tag in raw_tags.split(",") if tag.strip().lstrip("#").strip()]
+    selected: list[str] = []
+    used = 0
+    for tag in tokens:
+        if "<" in tag or ">" in tag:
+            continue
+        piece_len = len(tag) + 2 if any(ch.isspace() for ch in tag) else len(tag)
+        added_len = piece_len if not selected else piece_len + 1
+        if used + added_len > _YOUTUBE_MAX_TAGS_LEN:
+            break
+        selected.append(tag)
+        used += added_len
+    return ", ".join(selected)
+
+
+def _derive_short_title(clean_body: str, fallback_title: str) -> str:
+    candidate = clean_body or _TRUNCATED_TAIL_RE.sub("", fallback_title).strip()
+    if len(candidate) <= _YOUTUBE_MAX_TITLE_LEN:
+        return candidate
+    first_line = next((line.strip() for line in candidate.splitlines() if line.strip()), candidate)
+    sentences = _SENTENCE_SPLIT_RE.split(first_line)
+    lead = sentences[0].strip() if sentences else first_line
+    if 0 < len(lead) <= _YOUTUBE_MAX_TITLE_LEN:
+        return lead
+    prefix = first_line[: _YOUTUBE_MAX_TITLE_LEN - 1]
+    if " " in prefix:
+        word_cut = prefix.rsplit(" ", 1)[0].strip()
+        if word_cut:
+            return f"{word_cut}…"
+    return f"{prefix.strip()}…"
+
+
+def build_handle_tt_fields(rec: VideoRecord) -> tuple[str, str, str]:
+    """Build clean `(title, description, tag)` columns compatible with Handle TT."""
+    raw_desc = _clean_text(rec.description).strip()
+    raw_title = _clean_text(rec.title).strip()
+    raw_hashtags = (
+        extract_hashtags("", raw_desc)
+        if raw_desc
+        else extract_hashtags(raw_title, "") or _clean_text(rec.hashtags)
+    )
+    if not raw_hashtags and raw_title:
+        raw_hashtags = extract_hashtags(raw_title, "")
+    tag_text = _fit_youtube_tags(raw_hashtags)
+
+    clean_desc = _strip_hashtags(raw_desc)
+    clean_title = _strip_hashtags(raw_title)
+    body = clean_desc or _TRUNCATED_TAIL_RE.sub("", clean_title).strip()
+
+    if not body:
+        fallback = tag_text.split(",")[0].strip() if tag_text else (rec.video_id or "Video")
+        return fallback[:_YOUTUBE_MAX_TITLE_LEN], "", tag_text
+
+    if len(body) <= _YOUTUBE_MAX_TITLE_LEN:
+        return body, "", tag_text
+
+    derived_title = _derive_short_title(body, clean_title)
+    return derived_title, body, tag_text
 
 
 def _apply_column_widths(ws: Worksheet, min_width: int = _MIN_COL_WIDTH, max_width: int = _MAX_COL_WIDTH) -> None:
@@ -100,29 +215,28 @@ def _write_videos_sheet(ws: Worksheet, records: list[VideoRecord]) -> None:
     ws.freeze_panes = "A2"
 
     for row_idx, rec in enumerate(records, start=2):
-        local_file = _clean_text(rec.local_file)
+        local_file = _clean_text(rec.local_file).strip()
         file_link_target = f"videos/{local_file.lstrip('/')}" if local_file else None
         source_url = _clean_text(rec.webpage_url)
+        title, description, tag = build_handle_tt_fields(rec)
 
         row_values: list[Any] = [
-            _clean_text(rec.video_id),
             local_file or None,
+            title,
+            description,
+            tag,
+            "",
             file_link_target,
-            _clean_text(rec.title),
-            _clean_text(rec.description),
-            _clean_text(rec.hashtags),
             _clean_text(rec.upload_date) or None,
             rec.duration,
             rec.view_count,
             rec.like_count,
             rec.comment_count,
             rec.repost_count,
+            _clean_text(rec.video_id),
             _clean_text(rec.platform),
             _clean_text(rec.channel_name),
             source_url or None,
-            rec.status,
-            _clean_text(rec.error_note),
-            _clean_text(rec.scraped_at),
         ]
 
         for col_idx, value in enumerate(row_values, start=1):
@@ -139,7 +253,7 @@ def _write_videos_sheet(ws: Worksheet, records: list[VideoRecord]) -> None:
                 cell.hyperlink = source_url
                 cell.style = "Hyperlink"
 
-            if col_idx == _DESCRIPTION_COLUMN_INDEX:
+            if col_idx in _WRAP_COLUMN_INDICES:
                 cell.alignment = _WRAP_TOP_ALIGNMENT
             else:
                 cell.alignment = _TOP_ALIGNMENT
@@ -149,17 +263,61 @@ def _write_videos_sheet(ws: Worksheet, records: list[VideoRecord]) -> None:
     _apply_column_widths(ws)
 
 
-def _write_summary_sheet(ws: Worksheet, metadata: ChannelMetadata, records: list[VideoRecord]) -> None:
-    downloaded_count = sum(1 for rec in records if rec.status == "downloaded")
-    total_views = sum(rec.view_count or 0 for rec in records)
-    total_likes = sum(rec.like_count or 0 for rec in records)
+def _write_skipped_sheet(ws: Worksheet, records: list[VideoRecord]) -> None:
+    ws.append(SKIPPED_COLUMNS)
+    for cell in ws[1]:
+        cell.font = _HEADER_FONT
+        cell.fill = _HEADER_FILL
+        cell.alignment = _HEADER_ALIGNMENT
+
+    ws.freeze_panes = "A2"
+
+    for row_idx, rec in enumerate(records, start=2):
+        source_url = _clean_text(rec.webpage_url)
+        row_values: list[Any] = [
+            _clean_text(rec.video_id),
+            _clean_text(rec.local_file) or None,
+            _clean_text(rec.title),
+            _clean_text(rec.upload_date) or None,
+            rec.status,
+            _skip_reason(rec),
+            _clean_text(rec.error_note),
+            source_url or None,
+        ]
+
+        for col_idx, value in enumerate(row_values, start=1):
+            cell = ws.cell(row=row_idx, column=col_idx, value=value)
+            if isinstance(value, str) and value.startswith("="):
+                cell.data_type = "s"
+            if col_idx == _SKIPPED_LINK_COLUMN_INDEX and source_url:
+                cell.hyperlink = source_url
+                cell.style = "Hyperlink"
+            cell.alignment = _TOP_ALIGNMENT
+
+    last_col = get_column_letter(len(SKIPPED_COLUMNS))
+    ws.auto_filter.ref = f"A1:{last_col}{max(1, ws.max_row)}"
+    _apply_column_widths(ws)
+
+
+def _write_summary_sheet(
+    ws: Worksheet,
+    metadata: ChannelMetadata,
+    all_records: list[VideoRecord],
+    ready_count: int,
+    skipped_count: int,
+) -> None:
+    downloaded_count = sum(1 for rec in all_records if rec.status == "downloaded")
+    total_views = sum(rec.view_count or 0 for rec in all_records)
+    total_likes = sum(rec.like_count or 0 for rec in all_records)
 
     rows: list[tuple[str, Any, bool]] = [
         ("Tên kênh / User", _clean_text(metadata.channel_name), False),
         ("Nền tảng", _clean_text(metadata.platform), False),
         ("URL kênh gốc", _clean_text(metadata.channel_url), False),
-        ("Tổng số video đã quét", len(records), True),
+        ("Tổng số video đã quét", len(all_records), True),
         ("Số video đã tải", downloaded_count, True),
+        ("Số video .mp4 sẵn sàng (Handle TT)", ready_count, True),
+        ("Số mục bỏ qua / chưa tải", skipped_count, True),
         ("Tổng lượt xem", total_views, True),
         ("Tổng lượt thích", total_likes, True),
         ("Thời điểm cập nhật gần nhất", _clean_text(metadata.updated_at), False),
@@ -189,11 +347,16 @@ def export_channel_excel(channel_dir: Path, metadata: ChannelMetadata) -> Path:
     xlsx_path = channel_dir / f"{stem}.xlsx"
     tmp_path = channel_dir / f"{stem}.xlsx.tmp"
 
-    records = _sorted_records(metadata)
+    all_records = list(metadata.videos.values())
+    ready_records = _sorted_ready_records(metadata)
+    skipped_records = _sorted_skipped_records(metadata)
+
     wb = openpyxl.Workbook()
-    _write_videos_sheet(wb.active, records)
+    _write_videos_sheet(wb.active, ready_records)
+    skipped_ws = wb.create_sheet(title="Skipped")
+    _write_skipped_sheet(skipped_ws, skipped_records)
     summary_ws = wb.create_sheet(title="Summary")
-    _write_summary_sheet(summary_ws, metadata, records)
+    _write_summary_sheet(summary_ws, metadata, all_records, len(ready_records), len(skipped_records))
 
     try:
         wb.save(tmp_path)

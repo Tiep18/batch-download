@@ -19,6 +19,7 @@ _WINDOWS_RESERVED_CHARS_RE = re.compile(r'[<>:"/\\|?*]')
 _WHITESPACE_OR_SEP_RE = re.compile(r"[\s]+")
 _MULTI_UNDERSCORE_RE = re.compile(r"_+")
 _HASHTAG_RE = re.compile(r"#[\w\u00C0-\u1EF9]+")
+_TRUNCATED_HASHTAG_TAIL_RE = re.compile(r"(?:^|\s)#[\w\u00C0-\u1EF9]*(?:\.{2,}|…)+\s*$")
 _GENERIC_URL_SEGMENTS = frozenset(
     {"shorts", "videos", "reels", "posts", "featured", "streams", "live", "playlists", "about"}
 )
@@ -172,7 +173,9 @@ def extract_hashtags(title: str, description: str) -> str:
     """Extract unique hashtags from title and description preserving first-seen order."""
     seen: set[str] = set()
     ordered: list[str] = []
-    combined = unicodedata.normalize("NFC", f"{title or ''}\n{description or ''}")
+    clean_title = _TRUNCATED_HASHTAG_TAIL_RE.sub("", unicodedata.normalize("NFC", title or ""))
+    clean_desc = _TRUNCATED_HASHTAG_TAIL_RE.sub("", unicodedata.normalize("NFC", description or ""))
+    combined = f"{clean_title}\n{clean_desc}"
     for match in _HASHTAG_RE.finditer(combined):
         tag = match.group(0)
         key = tag.lower()

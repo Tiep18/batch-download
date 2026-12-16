@@ -69,3 +69,11 @@ def test_normalize_platform_and_sanitize_slug_nfc_and_max_len_edge_cases():
     # max_len <= 0 means no truncation limit, including empty and reserved names.
     assert sanitize_slug("", max_len=0, fallback="item") == "item"
     assert sanitize_slug("CON", max_len=0, fallback="item") == "CON_item"
+
+
+def test_extract_hashtags_ignores_truncated_title_fragments():
+    tags = extract_hashtags(
+        "Mê mẩn màu vàng #miellebloombead #hoac...",
+        "Mê mẩn màu vàng #miellebloombead #hoacuoi #hoacuom",
+    )
+    assert tags == "#miellebloombead, #hoacuoi, #hoacuom"
