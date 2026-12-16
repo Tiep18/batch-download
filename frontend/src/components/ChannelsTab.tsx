@@ -39,7 +39,7 @@ import type {
   ExportTemplate,
   VideoRecord,
 } from '../types';
-import { normalizeExportTemplate } from '../types';
+import { DEFAULT_EXPORT_TEMPLATE, normalizeExportTemplate } from '../types';
 import { ExportTemplateFields } from './ExportTemplateFields';
 import { StatusTag } from './StatusTag';
 
@@ -51,6 +51,7 @@ interface ChannelsTabProps {
   loadingDetail: boolean;
   detailError: string | null;
   activeConfig: AppSettings;
+  globalExportTemplate?: ExportTemplate;
   excelLocked: ExcelLockedNotice | null;
   jobRunning: boolean;
   onRefreshChannels: () => Promise<void>;
@@ -108,6 +109,7 @@ export function ChannelsTab({
   loadingDetail,
   detailError,
   activeConfig,
+  globalExportTemplate,
   excelLocked,
   jobRunning,
   onRefreshChannels,
@@ -198,8 +200,10 @@ export function ChannelsTab({
     if (!channelDetail) {
       return;
     }
+    const inheritedTemplate =
+      globalExportTemplate ?? activeConfig.export_template ?? DEFAULT_EXPORT_TEMPLATE;
     setTemplateDraft(
-      normalizeExportTemplate(channelDetail.export_template ?? activeConfig.export_template),
+      normalizeExportTemplate(channelDetail.export_template ?? inheritedTemplate),
     );
     setTemplateModalError(null);
     setTemplateModalOpen(true);
@@ -218,6 +222,7 @@ export function ChannelsTab({
       onChannelUpdated(res.metadata);
       setTemplateModalOpen(false);
       if (res.excel_locked_message) {
+        onDismissExcelLocked();
         setExcelLockedMessage(res.excel_locked_message);
       } else {
         setExcelLockedMessage(null);

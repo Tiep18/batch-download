@@ -593,4 +593,155 @@ describe('Social Batch Downloader App', () => {
     });
     expect(within(detailPanel).getByText(/Đang dùng mẫu mặc định chung/i)).toBeInTheDocument();
   });
+
+  it('không rò rỉ bản nháp Mẫu xuất Excel mặc định chưa lưu sang modal Mẫu xuất Excel của kênh kế thừa', async () => {
+    const user = userEvent.setup();
+    const persistedTemplate = {
+      default_comment: 'Comment đã lưu',
+      description_suffix: 'Hậu tố đã lưu',
+      extra_tags: '#saved',
+      max_duration_seconds: 45,
+    };
+    fetchMock.mockImplementationOnce(async () =>
+      makeJsonResponse({
+        ...defaultSettings,
+        export_template: persistedTemplate,
+      }),
+    );
+
+    render(<App />);
+
+    const commentInput = await screen.findByLabelText(/Comment mặc định/i);
+    const suffixInput = screen.getByLabelText(/Hậu tố mô tả/i);
+    const tagsInput = screen.getByLabelText(/Tag bổ sung/i);
+    const maxDurationInput = screen.getByLabelText(/Thời lượng tối đa \(giây\)/i);
+
+    await user.clear(commentInput);
+    await user.type(commentInput, 'Nháp chưa lưu');
+    await user.clear(suffixInput);
+    await user.type(suffixInput, 'Hậu tố nháp');
+    await user.clear(tagsInput);
+    await user.type(tagsInput, '#unsaved');
+    await user.clear(maxDurationInput);
+    await user.type(maxDurationInput, '120');
+
+    // Switch to Channels tab WITHOUT clicking "Lưu mặc định"
+    await user.click(screen.getByRole('tab', { name: /Kênh đã quét/i }));
+    await user.click(await screen.findByText('Shop VN'));
+    await screen.findByText('Video chưa tải cần chọn');
+
+    const detailPanel = screen.getByLabelText('Chi tiết kênh đã quét');
+    await user.click(within(detailPanel).getByRole('button', { name: /Mẫu xuất Excel/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText(/Comment mặc định/i)).toHaveValue('Comment đã lưu');
+    expect(within(dialog).getByLabelText(/Hậu tố mô tả/i)).toHaveValue('Hậu tố đã lưu');
+    expect(within(dialog).getByLabelText(/Tag bổ sung/i)).toHaveValue('#saved');
+    expect(within(dialog).getByLabelText(/Thời lượng tối đa \(giây\)/i)).toHaveValue('45');
+  });
+
+  it('không khôi phục channelDetail khi đổi output_dir trong lúc updateChannelExportTemplate đang chờ và không chồng chéo cảnh báo khóa Excel', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('tab', { name: /Kênh đã quét/i }));
+    await user.click(await screen.findByText('Shop VN'));
+    await screen.findByText('Video chưa tải cần chọn');
+
+    // Emit SSE excel_locked banner first, then trigger template save returning excel_locked_message
+    const es = MockEventSource.instances[0];
+    act(() => {
+      es.emitMessage({
+        type: 'excel_locked',
+        channel_key: 'tiktok_shop_vn',
+        channel_dir: 'output/tiktok_shop_vn',
+        message: 'Cảnh báo khóa cũ từ SSE',
+      });
+    });
+    const detailPanel = screen.getByLabelText('Chi tiết kênh đã quét');
+    expect(await within(detailPanel).findByText(/Cảnh báo khóa cũ từ SSE/i)).toBeInTheDocument();
+
+    await user.click(within(detailPanel).getByRole('button', { name: /Mẫu xuất Excel/i }));
+    const dialog = await screen.findByRole('dialog');
+
+    let resolveLockedPut!: (res: Response) => void;
+    const baseFetchImpl = fetchMock.getMockImplementation()!;
+    let putMode: 'locked' | 'stale' = 'locked';
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/channels/tiktok_shop_vn/export-template' && method === 'PUT') {
+        if (putMode === 'locked') {
+          return makeJsonResponse({
+            metadata: {
+              ...sampleChannelDetail,
+              export_template: {
+                default_comment: '',
+                description_suffix: '',
+                extra_tags: '',
+                max_duration_seconds: null,
+              },
+            },
+            excel_path: null,
+            excel_locked_message: 'File đang khóa khi lưu mẫu kênh.',
+          });
+        }
+        return await new Promise<Response>((resolve) => {
+          resolveLockedPut = resolve;
+        });
+      }
+      return baseFetchImpl(input, init);
+    });
+
+    await user.click(within(dialog).getByRole('button', { name: /Lưu & Xuất lại Excel/i }));
+
+    expect(
+      await within(detailPanel).findByText(/File đang khóa khi lưu mẫu kênh\./i),
+    ).toBeInTheDocument();
+    expect(within(detailPanel).queryByText(/Cảnh báo khóa cũ từ SSE/i)).toBeNull();
+    expect(within(detailPanel).getAllByText(/File Excel đang bị khóa/i)).toHaveLength(1);
+
+    // Now test stale response after output_dir changes clears selection (selectedChannelKeyRef.current === null)
+    putMode = 'stale';
+    await user.click(within(detailPanel).getByRole('button', { name: /Mẫu xuất Excel/i }));
+    const secondDialog = await screen.findByRole('dialog');
+    await user.click(within(secondDialog).getByRole('button', { name: /Lưu & Xuất lại Excel/i }));
+
+    // While PUT is still pending, switch to Tab 1 and save a new output_dir (clearing selectedChannelKey)
+    await user.click(screen.getByRole('tab', { name: /Tác vụ mới/i }));
+    const outputInput = await screen.findByLabelText(/Thư mục lưu kết quả/i);
+    await user.clear(outputInput);
+    await user.type(outputInput, 'output_v2');
+    await user.click(screen.getByText('Lưu mặc định').closest('button')!);
+
+    await waitFor(() => {
+      const putSettingsCall = fetchMock.mock.calls.find(
+        ([url, init]) => url === '/api/settings' && init?.method === 'PUT',
+      );
+      expect(putSettingsCall).toBeDefined();
+    });
+
+    // Resolve the stale PUT /export-template after selection was cleared
+    await act(async () => {
+      resolveLockedPut(
+        makeJsonResponse({
+          metadata: {
+            ...sampleChannelDetail,
+            channel_name: 'Stale Repopulated Shop',
+          },
+          excel_path: 'output/tiktok_shop_vn/tiktok_shop_vn.xlsx',
+          excel_locked_message: null,
+        }),
+      );
+    });
+
+    await user.click(screen.getByRole('tab', { name: /Kênh đã quét/i }));
+    expect(
+      await within(screen.getByLabelText('Chi tiết kênh đã quét')).findByText(
+        /Chọn một kênh ở danh sách bên trái để xem danh sách video/i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Stale Repopulated Shop')).toBeNull();
+  });
 });

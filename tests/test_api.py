@@ -14,7 +14,7 @@ from app.models import AppSettings, ChannelMetadata, CookieCheckResult, ExportTe
 from app.runner import JobRunner
 from app.server import find_available_port, main
 from app.storage import load_channel_metadata, save_channel_metadata, save_settings
-from app.ytdlp_service import ChannelProcessResult
+from app.ytdlp_service import ChannelProcessResult, YtDlpService
 
 
 def _wait_until_idle(runner: JobRunner, timeout: float = 3.0) -> None:
@@ -515,3 +515,147 @@ def test_channel_export_template_endpoint_and_global_fallback_and_locked_excel(
         ).status_code
         == 422
     )
+
+
+def test_concurrent_export_template_and_persist_and_export_preserve_both_updates(
+    tmp_path: Path, monkeypatch
+):
+    out = tmp_path / "output"
+    cdir = out / "tiktok_shop"
+    (cdir / "videos").mkdir(parents=True)
+    (cdir / "videos" / "20260315_v1_clip.mp4").write_bytes(b"mp4-1")
+    (cdir / "videos" / "20260316_v2_clip.mp4").write_bytes(b"mp4-2")
+
+    save_settings(out, AppSettings(output_dir=str(out)))
+    save_channel_metadata(
+        cdir,
+        ChannelMetadata(
+            channel_key="tiktok_shop",
+            platform="tiktok",
+            channel_slug="shop",
+            channel_name="Shop",
+            channel_url="https://tiktok.com/@shop",
+            updated_at="2026-12-15 21:00:00",
+            videos={
+                "v1": VideoRecord(
+                    video_id="v1",
+                    local_file="20260315_v1_clip.mp4",
+                    title="Clip 1",
+                    upload_date="2026-03-15",
+                    duration=20,
+                    platform="tiktok",
+                    status="downloaded",
+                )
+            },
+        ),
+    )
+
+    persist_entered_export = threading.Event()
+    original_service_export = YtDlpService._persist_and_export
+    from app import excel_exporter as real_excel_exporter
+
+    real_export_fn = real_excel_exporter.export_channel_excel
+    first_export_done = False
+
+    def slow_first_export(channel_dir: Path, metadata: ChannelMetadata, default_template=None):
+        nonlocal first_export_done
+        if not first_export_done and "v2" in metadata.videos:
+            first_export_done = True
+            persist_entered_export.set()
+            time.sleep(0.1)
+        return real_export_fn(channel_dir, metadata, default_template=default_template)
+
+    monkeypatch.setattr("app.ytdlp_service.export_channel_excel", slow_first_export)
+    monkeypatch.setattr("app.api.export_channel_excel", slow_first_export)
+
+    app = create_app(out, tmp_path / ".secrets", tmp_path / "dist")
+    client = TestClient(app)
+    service = YtDlpService(settings_dir=out)
+
+    new_video = VideoRecord(
+        video_id="v2",
+        local_file="20260316_v2_clip.mp4",
+        title="Clip 2 mới quét",
+        upload_date="2026-03-16",
+        duration=25,
+        platform="tiktok",
+        status="downloaded",
+    )
+    updated_tpl = {
+        "default_comment": "Comment đồng thời",
+        "description_suffix": "Hậu tố đồng thời",
+        "extra_tags": "RaceTag",
+        "max_duration_seconds": 60,
+    }
+
+    errors: list[BaseException] = []
+    put_results: list[dict] = []
+
+    def run_persist():
+        try:
+            _, excel_err = original_service_export(
+                service,
+                cdir,
+                platform="tiktok",
+                channel_slug="shop",
+                channel_name="Shop",
+                channel_url="https://tiktok.com/@shop",
+                incoming_records=[new_video],
+            )
+            assert excel_err is None
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    def run_put_template():
+        try:
+            assert persist_entered_export.wait(timeout=3)
+            resp = client.put(
+                "/api/channels/tiktok_shop/export-template",
+                json={"export_template": updated_tpl},
+            )
+            assert resp.status_code == 200
+            put_results.append(resp.json())
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    t1 = threading.Thread(target=run_persist)
+    t2 = threading.Thread(target=run_put_template)
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+
+    assert not errors
+    assert len(put_results) == 1
+    assert put_results[0]["excel_locked_message"] is None
+
+    persisted = load_channel_metadata(cdir)
+    assert persisted is not None
+    assert set(persisted.videos.keys()) == {"v1", "v2"}
+    assert persisted.export_template == ExportTemplate(**updated_tpl)
+
+    # Also verify concurrent POST /export-excel + PUT /export-template do not collide on temp files
+    def run_post_export(idx: int):
+        try:
+            resp = client.post("/api/channels/tiktok_shop/export-excel")
+            assert resp.status_code == 200
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    workers = [threading.Thread(target=run_post_export, args=(i,)) for i in range(4)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join(timeout=5)
+
+    assert not errors
+    assert list(cdir.glob("*.tmp")) == []
+    assert list(cdir.glob(".*.tmp")) == []
+
+    wb = openpyxl.load_workbook(cdir / "tiktok_shop.xlsx")
+    ws = wb["Videos"]
+    assert ws.max_row == 3
+    assert [ws.cell(r, 13).value for r in (2, 3)] == ["v1", "v2"]
+    assert ws.cell(3, 3).value == "Hậu tố đồng thời"
+    assert ws.cell(3, 4).value == "RaceTag"
+    assert ws.cell(3, 5).value == "Comment đồng thời"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 from pathlib import Path
 
 from app.models import AppSettings, ChannelMetadata, ChannelSummary, DownloadStatus, VideoRecord
@@ -14,6 +15,24 @@ METADATA_FILENAME = "metadata.json"
 
 _NUMERIC_OPTIONAL_FIELDS = ("duration", "view_count", "like_count", "comment_count", "repost_count")
 _STRING_FIELDS = ("title", "description", "hashtags", "channel_name", "webpage_url", "scraped_at", "platform")
+
+_CHANNEL_LOCKS_GUARD = threading.Lock()
+_CHANNEL_LOCKS: dict[str, threading.RLock] = {}
+
+
+def channel_lock(channel_dir: Path) -> threading.RLock:
+    """Return a reentrant lock scoped to the normalized `channel_dir` path."""
+    try:
+        resolved = channel_dir.resolve()
+    except OSError:
+        resolved = Path(os.path.abspath(channel_dir))
+    key = os.path.normcase(str(resolved))
+    with _CHANNEL_LOCKS_GUARD:
+        lock = _CHANNEL_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _CHANNEL_LOCKS[key] = lock
+        return lock
 
 
 def _atomic_write_text(target: Path, content: str) -> Path:

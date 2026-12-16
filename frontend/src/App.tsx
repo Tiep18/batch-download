@@ -270,7 +270,7 @@ export default function App() {
 
   const handleChannelUpdated = useCallback((updated: ChannelMetadata) => {
     setChannelDetail((prev) => {
-      if (selectedChannelKeyRef.current && selectedChannelKeyRef.current !== updated.channel_key) {
+      if (selectedChannelKeyRef.current !== updated.channel_key) {
         return prev;
       }
       return updated;
@@ -421,6 +421,7 @@ export default function App() {
                       loadingDetail={loadingDetail}
                       detailError={detailError}
                       activeConfig={activeConfig}
+                      globalExportTemplate={settings.export_template ?? DEFAULT_EXPORT_TEMPLATE}
                       excelLocked={excelLocked}
                       jobRunning={jobStatus.running}
                       onRefreshChannels={refreshChannels}

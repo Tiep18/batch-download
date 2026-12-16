@@ -7,6 +7,7 @@ from app.excel_exporter import (
     EXCEL_COLUMNS,
     SKIPPED_COLUMNS,
     ExcelLockedError,
+    _skip_reason,
     build_handle_tt_fields,
     export_channel_excel,
     is_ready_mp4,
@@ -254,6 +255,8 @@ def test_export_excel_raises_locked_error_and_cleans_tmp(tmp_path: Path, monkeyp
         export_channel_excel(cdir, meta)
 
     assert not (cdir / "tiktok_shop.xlsx.tmp").exists()
+    assert list(cdir.glob("*.tmp")) == []
+    assert list(cdir.glob(".*.tmp")) == []
     assert existing_xlsx.read_bytes() == b"original-xlsx"
     assert metadata_file.read_text(encoding="utf-8") == '{"keep": true}'
 
@@ -382,3 +385,24 @@ def test_export_excel_filters_max_duration_writes_comment_and_resolves_template(
     assert ws2.cell(2, 4).value == "ChannelTag"
     assert ws2.cell(2, 5).value == "=CHANNEL_COMMENT"
     assert ws2.cell(2, 5).data_type == "s"
+
+
+def test_skip_reason_strips_local_file_and_handles_duration_and_fallback():
+    trailing_space_long = VideoRecord(
+        video_id="v_space",
+        local_file="clip.mp4 ",
+        duration=120,
+        platform="tiktok",
+        status="downloaded",
+    )
+    assert is_ready_mp4(trailing_space_long, max_duration_seconds=60) is False
+    assert _skip_reason(trailing_space_long, max_duration_seconds=60) == "Vượt thời lượng tối đa (120s > 60s)"
+
+    fallback_rec = VideoRecord(
+        video_id="v_ok_fallback",
+        local_file="clip.mp4 ",
+        duration=30,
+        platform="tiktok",
+        status="downloaded",
+    )
+    assert _skip_reason(fallback_rec, max_duration_seconds=60) == "Không đủ điều kiện xuất"

@@ -34,6 +34,7 @@ from app.naming import is_path_within_root
 from app.runner import JobAlreadyRunningError, JobRunner
 from app.storage import (
     SETTINGS_FILENAME,
+    channel_lock,
     list_channels,
     load_channel_metadata,
     load_settings,
@@ -308,22 +309,26 @@ def create_app(
 
     @app.post("/api/channels/{channel_key}/export-excel")
     def export_excel(channel_key: str) -> dict[str, Any]:
-        _, channel_dir, meta = _load_existing_channel(_get_active_output_dir(), channel_key)
-        default_template = load_settings(base_output_dir).export_template
-        try:
-            xlsx_path = export_channel_excel(
-                channel_dir,
-                meta,
-                default_template=default_template,
-            )
-        except ExcelLockedError as exc:
-            raise HTTPException(
-                status_code=423,
-                detail=(
-                    "Không thể ghi file Excel vì file đang được mở trong Excel. "
-                    f"Vui lòng đóng file rồi thử lại. ({exc})"
-                ),
-            ) from exc
+        clean_key, channel_dir = _resolve_channel_dir(_get_active_output_dir(), channel_key)
+        with channel_lock(channel_dir):
+            meta = load_channel_metadata(channel_dir)
+            if meta is None:
+                raise HTTPException(status_code=404, detail=f"Không tìm thấy kênh '{clean_key}'.")
+            default_template = load_settings(base_output_dir).export_template
+            try:
+                xlsx_path = export_channel_excel(
+                    channel_dir,
+                    meta,
+                    default_template=default_template,
+                )
+            except ExcelLockedError as exc:
+                raise HTTPException(
+                    status_code=423,
+                    detail=(
+                        "Không thể ghi file Excel vì file đang được mở trong Excel. "
+                        f"Vui lòng đóng file rồi thử lại. ({exc})"
+                    ),
+                ) from exc
         return {"ok": True, "path": str(xlsx_path)}
 
     @app.put("/api/channels/{channel_key}/export-template")
@@ -331,30 +336,34 @@ def create_app(
         channel_key: str,
         payload: ChannelExportTemplateUpdate,
     ) -> dict[str, Any]:
-        _, channel_dir, meta = _load_existing_channel(_get_active_output_dir(), channel_key)
-        updated_meta = meta.model_copy(update={"export_template": payload.export_template})
-        save_channel_metadata(channel_dir, updated_meta)
-        default_template = load_settings(base_output_dir).export_template
-        try:
-            xlsx_path = export_channel_excel(
-                channel_dir,
-                updated_meta,
-                default_template=default_template,
-            )
-            return {
-                "metadata": updated_meta,
-                "excel_path": str(xlsx_path),
-                "excel_locked_message": None,
-            }
-        except ExcelLockedError as exc:
-            return {
-                "metadata": updated_meta,
-                "excel_path": None,
-                "excel_locked_message": (
-                    "Không thể ghi file Excel vì file đang được mở trong Excel. "
-                    f"Cấu hình mẫu xuất Excel của kênh đã được lưu; vui lòng đóng file rồi bấm Xuất lại Excel. ({exc})"
-                ),
-            }
+        clean_key, channel_dir = _resolve_channel_dir(_get_active_output_dir(), channel_key)
+        with channel_lock(channel_dir):
+            meta = load_channel_metadata(channel_dir)
+            if meta is None:
+                raise HTTPException(status_code=404, detail=f"Không tìm thấy kênh '{clean_key}'.")
+            updated_meta = meta.model_copy(update={"export_template": payload.export_template})
+            save_channel_metadata(channel_dir, updated_meta)
+            default_template = load_settings(base_output_dir).export_template
+            try:
+                xlsx_path = export_channel_excel(
+                    channel_dir,
+                    updated_meta,
+                    default_template=default_template,
+                )
+                return {
+                    "metadata": updated_meta,
+                    "excel_path": str(xlsx_path),
+                    "excel_locked_message": None,
+                }
+            except ExcelLockedError as exc:
+                return {
+                    "metadata": updated_meta,
+                    "excel_path": None,
+                    "excel_locked_message": (
+                        "Không thể ghi file Excel vì file đang được mở trong Excel. "
+                        f"Cấu hình mẫu xuất Excel của kênh đã được lưu; vui lòng đóng file rồi bấm Xuất lại Excel. ({exc})"
+                    ),
+                }
 
     assets_dir = dist_dir / "assets"
     if assets_dir.is_dir():

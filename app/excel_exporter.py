@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -115,7 +116,8 @@ def is_ready_mp4(rec: VideoRecord, max_duration_seconds: int | None = None) -> b
 
 def _skip_reason(rec: VideoRecord, max_duration_seconds: int | None = None) -> str:
     if rec.status == "downloaded":
-        suffix = Path(rec.local_file or "").suffix.lower()
+        clean_file = (rec.local_file or "").strip()
+        suffix = Path(clean_file).suffix.lower()
         if suffix == ".mp4":
             if (
                 max_duration_seconds is not None
@@ -127,6 +129,7 @@ def _skip_reason(rec: VideoRecord, max_duration_seconds: int | None = None) -> s
             return f"Không phải file video .mp4 ({suffix})"
         else:
             return "Thiếu tên file video .mp4"
+        return "Không đủ điều kiện xuất"
     if rec.status == "metadata_only":
         return "Chưa tải video (metadata_only)"
     if rec.status == "skipped_archive":
@@ -430,7 +433,6 @@ def export_channel_excel(
     channel_dir.mkdir(parents=True, exist_ok=True)
     stem = _resolve_workbook_stem(metadata)
     xlsx_path = channel_dir / f"{stem}.xlsx"
-    tmp_path = channel_dir / f"{stem}.xlsx.tmp"
 
     effective_template = resolve_export_template(metadata.export_template, default_template)
     all_records = list(metadata.videos.values())
@@ -454,6 +456,13 @@ def export_channel_excel(
     summary_ws = wb.create_sheet(title="Summary")
     _write_summary_sheet(summary_ws, metadata, all_records, len(ready_records), len(skipped_records))
 
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{stem}.",
+        suffix=".xlsx.tmp",
+        dir=str(channel_dir),
+    )
+    os.close(fd)
+    tmp_path = Path(tmp_name)
     try:
         wb.save(tmp_path)
         os.replace(tmp_path, xlsx_path)

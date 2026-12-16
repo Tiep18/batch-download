@@ -30,6 +30,7 @@ from app.models import (
 from app.naming import build_channel_slug, build_video_filename, extract_hashtags, normalize_platform
 from app.storage import (
     append_archive_id,
+    channel_lock,
     get_channel_dir,
     load_channel_metadata,
     load_settings,
@@ -674,40 +675,49 @@ class YtDlpService:
         incoming_records: list[VideoRecord],
         default_template: ExportTemplate | None = None,
     ) -> tuple[ChannelMetadata, str | None]:
-        videos_dir = channel_dir / "videos"
-        videos_dir.mkdir(parents=True, exist_ok=True)
-        archive_ids = read_archive_ids(channel_dir / "archive.txt")
+        with channel_lock(channel_dir):
+            videos_dir = channel_dir / "videos"
+            videos_dir.mkdir(parents=True, exist_ok=True)
+            archive_ids = read_archive_ids(channel_dir / "archive.txt")
 
-        existing_meta = load_channel_metadata(channel_dir)
-        existing_videos = existing_meta.videos if existing_meta is not None else {}
-        merged_videos = merge_video_records(existing_videos, incoming_records, videos_dir, archive_ids)
+            existing_meta = load_channel_metadata(channel_dir)
+            existing_videos = existing_meta.videos if existing_meta is not None else {}
+            merged_videos = merge_video_records(
+                existing_videos, incoming_records, videos_dir, archive_ids
+            )
 
-        resolved_name = channel_name or (existing_meta.channel_name if existing_meta else channel_slug)
-        resolved_url = channel_url or (existing_meta.channel_url if existing_meta else "")
-        preserved_template = existing_meta.export_template if existing_meta is not None else None
-        metadata = ChannelMetadata(
-            channel_key=channel_dir.name,
-            platform=platform,
-            channel_slug=channel_slug,
-            channel_name=resolved_name,
-            channel_url=resolved_url,
-            updated_at=_now_str(),
-            videos=merged_videos,
-            export_template=preserved_template,
-        )
-        save_channel_metadata(channel_dir, metadata)
+            resolved_name = channel_name or (
+                existing_meta.channel_name if existing_meta else channel_slug
+            )
+            resolved_url = channel_url or (existing_meta.channel_url if existing_meta else "")
+            preserved_template = (
+                existing_meta.export_template if existing_meta is not None else None
+            )
+            metadata = ChannelMetadata(
+                channel_key=channel_dir.name,
+                platform=platform,
+                channel_slug=channel_slug,
+                channel_name=resolved_name,
+                channel_url=resolved_url,
+                updated_at=_now_str(),
+                videos=merged_videos,
+                export_template=preserved_template,
+            )
+            save_channel_metadata(channel_dir, metadata)
 
-        if default_template is None:
-            settings_root = self.settings_dir if self.settings_dir is not None else channel_dir.parent
-            default_template = load_settings(settings_root).export_template
+            if default_template is None:
+                settings_root = (
+                    self.settings_dir if self.settings_dir is not None else channel_dir.parent
+                )
+                default_template = load_settings(settings_root).export_template
 
-        excel_error: str | None = None
-        try:
-            export_channel_excel(channel_dir, metadata, default_template=default_template)
-        except ExcelLockedError as exc:
-            excel_error = str(exc)
+            excel_error: str | None = None
+            try:
+                export_channel_excel(channel_dir, metadata, default_template=default_template)
+            except ExcelLockedError as exc:
+                excel_error = str(exc)
 
-        return metadata, excel_error
+            return metadata, excel_error
 
     def process_channel(
         self,
