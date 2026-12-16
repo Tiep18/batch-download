@@ -4,31 +4,43 @@ import {
   FolderOpenOutlined,
   ReloadOutlined,
   SearchOutlined,
+  SettingOutlined,
 } from '@ant-design/icons';
 import {
   Alert,
   Button,
   Empty,
   Input,
+  Modal,
   Select,
   Skeleton,
   Space,
   Spin,
   Table,
+  Tag,
   Tooltip,
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useMemo, useState } from 'react';
-import { ApiError, downloadSelected, exportChannelExcel, openPath } from '../api';
+import {
+  ApiError,
+  downloadSelected,
+  exportChannelExcel,
+  openPath,
+  updateChannelExportTemplate,
+} from '../api';
 import type {
   AppSettings,
   ChannelMetadata,
   ChannelSummary,
   DownloadStatus,
   ExcelLockedNotice,
+  ExportTemplate,
   VideoRecord,
 } from '../types';
+import { normalizeExportTemplate } from '../types';
+import { ExportTemplateFields } from './ExportTemplateFields';
 import { StatusTag } from './StatusTag';
 
 interface ChannelsTabProps {
@@ -43,6 +55,7 @@ interface ChannelsTabProps {
   jobRunning: boolean;
   onRefreshChannels: () => Promise<void>;
   onSelectChannel: (channelKey: string) => Promise<void>;
+  onChannelUpdated: (metadata: ChannelMetadata) => void;
   onSelectiveJobStarted: () => void;
   onRetryExportExcel: (channelKey: string) => void;
   onDismissExcelLocked: () => void;
@@ -99,6 +112,7 @@ export function ChannelsTab({
   jobRunning,
   onRefreshChannels,
   onSelectChannel,
+  onChannelUpdated,
   onSelectiveJobStarted,
   onRetryExportExcel,
   onDismissExcelLocked,
@@ -110,8 +124,13 @@ export function ChannelsTab({
   const [excelLockedMessage, setExcelLockedMessage] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<
-    'download' | 'export' | 'open-excel' | 'open-dir' | null
+    'download' | 'export' | 'open-excel' | 'open-dir' | 'template-save' | 'template-reset' | null
   >(null);
+  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [templateDraft, setTemplateDraft] = useState<ExportTemplate>(() =>
+    normalizeExportTemplate(null),
+  );
+  const [templateModalError, setTemplateModalError] = useState<string | null>(null);
 
   const selectedSummary = useMemo(
     () => channels.find((item) => item.channel_key === selectedChannelKey) ?? null,
@@ -167,7 +186,58 @@ export function ChannelsTab({
     setActionError(null);
     setActionSuccess(null);
     setExcelLockedMessage(null);
+    setTemplateModalOpen(false);
+    setTemplateModalError(null);
     await onSelectChannel(channelKey);
+  };
+
+  const hasChannelTemplate =
+    channelDetail?.export_template !== null && channelDetail?.export_template !== undefined;
+
+  const handleOpenTemplateModal = () => {
+    if (!channelDetail) {
+      return;
+    }
+    setTemplateDraft(
+      normalizeExportTemplate(channelDetail.export_template ?? activeConfig.export_template),
+    );
+    setTemplateModalError(null);
+    setTemplateModalOpen(true);
+  };
+
+  const handleSaveChannelTemplate = async (nextTemplate: ExportTemplate | null) => {
+    if (!channelDetail) {
+      return;
+    }
+    setTemplateModalError(null);
+    setActionError(null);
+    setActionSuccess(null);
+    setBusyAction(nextTemplate === null ? 'template-reset' : 'template-save');
+    try {
+      const res = await updateChannelExportTemplate(channelDetail.channel_key, nextTemplate);
+      onChannelUpdated(res.metadata);
+      setTemplateModalOpen(false);
+      if (res.excel_locked_message) {
+        setExcelLockedMessage(res.excel_locked_message);
+      } else {
+        setExcelLockedMessage(null);
+        onDismissExcelLocked();
+        setActionSuccess(
+          nextTemplate === null
+            ? 'Đã chuyển kênh về dùng mẫu xuất Excel mặc định chung.'
+            : res.excel_path
+              ? `Đã lưu mẫu xuất Excel và xuất lại file: ${res.excel_path}`
+              : 'Đã lưu mẫu xuất Excel riêng cho kênh.',
+        );
+      }
+      await onRefreshChannels();
+    } catch (err) {
+      setTemplateModalError(
+        err instanceof ApiError ? err.detail : 'Không thể lưu mẫu xuất Excel của kênh.',
+      );
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleDownloadSelected = async () => {
@@ -559,6 +629,12 @@ export function ChannelsTab({
                   <strong className="mono-num">{formatActiveCookieLabel(activeConfig)}</strong> ·
                   Chất lượng: <strong className="mono-num">{activeConfig.quality}</strong>
                 </div>
+                <div className="field-hint" style={{ marginTop: 4 }}>
+                  Mẫu xuất Excel:{' '}
+                  <Tag color={hasChannelTemplate ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
+                    {hasChannelTemplate ? 'Mẫu riêng của kênh' : 'Đang dùng mẫu mặc định chung'}
+                  </Tag>
+                </div>
               </div>
 
               <div className="toolbar-actions">
@@ -571,6 +647,12 @@ export function ChannelsTab({
                 >
                   Tải các video đã tích chọn
                   {selectedVideoIds.length > 0 ? ` (${selectedVideoIds.length})` : ''}
+                </Button>
+                <Button
+                  icon={<SettingOutlined />}
+                  onClick={handleOpenTemplateModal}
+                >
+                  Mẫu xuất Excel
                 </Button>
                 <Button
                   icon={<FileExcelOutlined />}
@@ -725,6 +807,71 @@ export function ChannelsTab({
                 emptyText: 'Không có video nào khớp điều kiện lọc hiện tại.',
               }}
             />
+
+            <Modal
+              title={`Mẫu xuất Excel — ${channelDetail.channel_name || channelDetail.channel_key}`}
+              open={templateModalOpen}
+              onCancel={() => {
+                if (busyAction !== 'template-save' && busyAction !== 'template-reset') {
+                  setTemplateModalOpen(false);
+                }
+              }}
+              footer={[
+                ...(hasChannelTemplate
+                  ? [
+                      <Button
+                        key="reset"
+                        danger
+                        loading={busyAction === 'template-reset'}
+                        disabled={busyAction === 'template-save'}
+                        onClick={() => void handleSaveChannelTemplate(null)}
+                      >
+                        Dùng lại mẫu mặc định chung
+                      </Button>,
+                    ]
+                  : []),
+                <Button
+                  key="cancel"
+                  disabled={busyAction === 'template-save' || busyAction === 'template-reset'}
+                  onClick={() => setTemplateModalOpen(false)}
+                >
+                  Hủy
+                </Button>,
+                <Button
+                  key="save"
+                  type="primary"
+                  loading={busyAction === 'template-save'}
+                  disabled={busyAction === 'template-reset'}
+                  onClick={() => void handleSaveChannelTemplate(templateDraft)}
+                >
+                  Lưu &amp; Xuất lại Excel
+                </Button>,
+              ]}
+            >
+              <div style={{ marginBottom: 12 }}>
+                <span className="field-hint">
+                  {hasChannelTemplate
+                    ? 'Kênh này đang dùng mẫu xuất Excel riêng.'
+                    : 'Kênh này đang kế thừa mẫu mặc định chung (khởi tạo sẵn từ cấu hình mặc định).'}
+                </span>
+              </div>
+              {templateModalError ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  closable
+                  onClose={() => setTemplateModalError(null)}
+                  message={templateModalError}
+                  style={{ marginBottom: 12, borderRadius: 6 }}
+                />
+              ) : null}
+              <ExportTemplateFields
+                idPrefix="channel-template"
+                value={templateDraft}
+                onChange={setTemplateDraft}
+                disabled={busyAction === 'template-save' || busyAction === 'template-reset'}
+              />
+            </Modal>
           </div>
         )}
       </section>

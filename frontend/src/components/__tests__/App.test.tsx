@@ -450,4 +450,147 @@ describe('Social Batch Downloader App', () => {
       ),
     ).toBeInTheDocument();
   });
+
+  it('hiển thị và lưu Mẫu xuất Excel mặc định ở tab Tác vụ mới qua PUT /api/settings', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText(/Mẫu xuất Excel mặc định/i)).toBeInTheDocument();
+
+    const commentInput = screen.getByLabelText(/Comment mặc định/i);
+    const suffixInput = screen.getByLabelText(/Hậu tố mô tả/i);
+    const tagsInput = screen.getByLabelText(/Tag bổ sung/i);
+    const maxDurationInput = screen.getByLabelText(/Thời lượng tối đa \(giây\)/i);
+
+    await user.type(commentInput, 'Link mua tại đây');
+    await user.type(suffixInput, 'Theo dõi kênh nhé');
+    await user.type(tagsInput, '#affiliate, #review');
+    await user.type(maxDurationInput, '60');
+
+    await user.click(screen.getByText('Lưu mặc định').closest('button')!);
+
+    await waitFor(() => {
+      const putCall = fetchMock.mock.calls.find(
+        ([url, init]) => url === '/api/settings' && init?.method === 'PUT',
+      );
+      expect(putCall).toBeDefined();
+      const body = JSON.parse(String(putCall![1]!.body));
+      expect(body.export_template).toEqual({
+        default_comment: 'Link mua tại đây',
+        description_suffix: 'Theo dõi kênh nhé',
+        extra_tags: '#affiliate, #review',
+        max_duration_seconds: 60,
+      });
+    });
+  });
+
+  it('cấu hình Mẫu xuất Excel riêng cho kênh, xử lý excel_locked_message không mất state và khôi phục về mặc định chung', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByText(/Kênh đã quét/i));
+    await user.click(await screen.findByText('Shop VN'));
+    await screen.findByText('Video chưa tải cần chọn');
+
+    const detailPanel = screen.getByLabelText('Chi tiết kênh đã quét');
+    expect(within(detailPanel).getByText(/Đang dùng mẫu mặc định chung/i)).toBeInTheDocument();
+
+    await user.click(within(detailPanel).getByRole('button', { name: /Mẫu xuất Excel/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByRole('button', { name: /Dùng lại mẫu mặc định chung/i })).toBeNull();
+
+    await user.type(within(dialog).getByLabelText(/Comment mặc định/i), 'Comment riêng');
+    await user.type(within(dialog).getByLabelText(/Hậu tố mô tả/i), 'Hậu tố riêng');
+    await user.type(within(dialog).getByLabelText(/Tag bổ sung/i), '#dealhot');
+    await user.type(within(dialog).getByLabelText(/Thời lượng tối đa \(giây\)/i), '90');
+
+    const savedTemplate = {
+      default_comment: 'Comment riêng',
+      description_suffix: 'Hậu tố riêng',
+      extra_tags: '#dealhot',
+      max_duration_seconds: 90,
+    };
+
+    fetchMock.mockImplementationOnce(async () =>
+      makeJsonResponse({
+        metadata: {
+          ...sampleChannelDetail,
+          export_template: savedTemplate,
+        },
+        excel_path: null,
+        excel_locked_message: 'File tiktok_shop_vn.xlsx đang được mở trong Excel.',
+      }),
+    );
+
+    await user.click(within(dialog).getByRole('button', { name: /Lưu & Xuất lại Excel/i }));
+
+    await waitFor(() => {
+      const putCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          url === '/api/channels/tiktok_shop_vn/export-template' && init?.method === 'PUT',
+      );
+      expect(putCall).toBeDefined();
+      expect(JSON.parse(String(putCall![1]!.body))).toEqual({
+        export_template: savedTemplate,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
+    expect(within(detailPanel).getByText(/Mẫu riêng của kênh/i)).toBeInTheDocument();
+    const lockedAlertText = await within(detailPanel).findByText(
+      /File tiktok_shop_vn\.xlsx đang được mở trong Excel\./i,
+    );
+    const lockedAlert = lockedAlertText.closest('[role="alert"]') as HTMLElement;
+    expect(lockedAlert).not.toBeNull();
+    expect(detailPanel.querySelector('.ant-alert-error')).toBeNull();
+
+    await user.click(within(lockedAlert).getByRole('button', { name: /Xuất lại Excel/i }));
+
+    await waitFor(() => {
+      const exportCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          url === '/api/channels/tiktok_shop_vn/export-excel' && init?.method === 'POST',
+      );
+      expect(exportCall).toBeDefined();
+    });
+    expect(within(detailPanel).getByText(/Mẫu riêng của kênh/i)).toBeInTheDocument();
+
+    // Re-open modal and verify saved values are preserved + reset to global default
+    await user.click(within(detailPanel).getByRole('button', { name: /Mẫu xuất Excel/i }));
+    const reopenedDialog = await screen.findByRole('dialog');
+    expect(within(reopenedDialog).getByLabelText(/Comment mặc định/i)).toHaveValue('Comment riêng');
+
+    fetchMock.mockImplementationOnce(async () =>
+      makeJsonResponse({
+        metadata: {
+          ...sampleChannelDetail,
+          export_template: null,
+        },
+        excel_path: 'output/tiktok_shop_vn/tiktok_shop_vn.xlsx',
+        excel_locked_message: null,
+      }),
+    );
+
+    await user.click(
+      within(reopenedDialog).getByRole('button', { name: /Dùng lại mẫu mặc định chung/i }),
+    );
+
+    await waitFor(() => {
+      const resetCall = fetchMock.mock.calls.filter(
+        ([url, init]) =>
+          url === '/api/channels/tiktok_shop_vn/export-template' && init?.method === 'PUT',
+      )[1];
+      expect(resetCall).toBeDefined();
+      expect(JSON.parse(String(resetCall![1]!.body))).toEqual({ export_template: null });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(within(detailPanel).getByText(/Đang dùng mẫu mặc định chung/i)).toBeInTheDocument();
+  });
 });

@@ -2,9 +2,11 @@ import type {
   AppSettings,
   BatchJobRequest,
   BrowserName,
+  ChannelExportTemplateResult,
   ChannelMetadata,
   ChannelSummary,
   CookieCheckResult,
+  ExportTemplate,
   JobStatus,
   SelectiveDownloadRequest,
 } from './types';
@@ -124,6 +126,20 @@ export function exportChannelExcel(channelKey: string): Promise<{ ok: boolean; p
     `/api/channels/${encodeURIComponent(channelKey)}/export-excel`,
     {
       method: 'POST',
+    },
+  );
+}
+
+export function updateChannelExportTemplate(
+  channelKey: string,
+  exportTemplate: ExportTemplate | null,
+): Promise<ChannelExportTemplateResult> {
+  return requestJson<ChannelExportTemplateResult>(
+    `/api/channels/${encodeURIComponent(channelKey)}/export-template`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ export_template: exportTemplate }),
     },
   );
 }

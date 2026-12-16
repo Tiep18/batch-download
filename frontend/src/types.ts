@@ -5,6 +5,35 @@ export type YoutubeScope = 'shorts' | 'all';
 export type CookieSource = 'none' | 'file' | 'browser';
 export type BrowserName = 'chrome' | 'edge' | 'firefox';
 
+export interface ExportTemplate {
+  default_comment: string;
+  description_suffix: string;
+  extra_tags: string;
+  max_duration_seconds: number | null;
+}
+
+export const DEFAULT_EXPORT_TEMPLATE: ExportTemplate = {
+  default_comment: '',
+  description_suffix: '',
+  extra_tags: '',
+  max_duration_seconds: null,
+};
+
+export function normalizeExportTemplate(
+  template: Partial<ExportTemplate> | null | undefined,
+): ExportTemplate {
+  return {
+    default_comment: template?.default_comment ?? '',
+    description_suffix: template?.description_suffix ?? '',
+    extra_tags: template?.extra_tags ?? '',
+    max_duration_seconds:
+      typeof template?.max_duration_seconds === 'number' &&
+      Number.isFinite(template.max_duration_seconds)
+        ? Math.trunc(template.max_duration_seconds)
+        : null,
+  };
+}
+
 export interface AppSettings {
   output_dir: string;
   quality: QualityPreset;
@@ -14,6 +43,7 @@ export interface AppSettings {
   cookie_source: CookieSource;
   cookies_file: string | null;
   cookies_browser: BrowserName | null;
+  export_template?: ExportTemplate;
 }
 
 export interface VideoRecord {
@@ -44,6 +74,13 @@ export interface ChannelMetadata {
   channel_url: string;
   updated_at: string;
   videos: Record<string, VideoRecord>;
+  export_template?: ExportTemplate | null;
+}
+
+export interface ChannelExportTemplateResult {
+  metadata: ChannelMetadata;
+  excel_path: string | null;
+  excel_locked_message: string | null;
 }
 
 export interface BatchJobRequest {

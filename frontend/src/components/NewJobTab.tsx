@@ -34,6 +34,8 @@ import type {
   QualityPreset,
   YoutubeScope,
 } from '../types';
+import { normalizeExportTemplate } from '../types';
+import { ExportTemplateFields } from './ExportTemplateFields';
 import { LiveLogPanel } from './LiveLogPanel';
 
 const TARGET_DOMAINS = ['tiktok.com', 'instagram.com', 'facebook.com', 'youtube.com'] as const;
@@ -81,6 +83,9 @@ export function NewJobTab({
   const cookieSource = activeConfig.cookie_source;
   const cookiesFile = activeConfig.cookies_file ?? '';
   const cookiesBrowser: BrowserName = activeConfig.cookies_browser ?? 'chrome';
+  const exportTemplate = normalizeExportTemplate(
+    activeConfig.export_template ?? settings.export_template,
+  );
 
   const [formError, setFormError] = useState<string | null>(null);
   const [settingsSavedNotice, setSettingsSavedNotice] = useState<string | null>(null);
@@ -100,6 +105,7 @@ export function NewJobTab({
     cookies_file: cookieSource === 'file' ? cookiesFile.trim() || null : activeConfig.cookies_file,
     cookies_browser:
       cookieSource === 'browser' ? cookiesBrowser : activeConfig.cookies_browser,
+    export_template: exportTemplate,
   });
 
   const handleSaveDefaultSettings = async () => {
@@ -428,6 +434,29 @@ export function NewJobTab({
           <span className="field-hint">
             Mỗi kênh lưu vào thư mục con riêng kèm file metadata.json, archive.txt và file Excel .xlsx.
           </span>
+        </div>
+
+        <div
+          style={{
+            borderTop: '1px solid #EAEAEA',
+            paddingTop: 16,
+            marginTop: 8,
+          }}
+        >
+          <div style={{ marginBottom: 12 }}>
+            <Typography.Title level={5} style={{ margin: 0, color: '#111111' }}>
+              Mẫu xuất Excel mặc định
+            </Typography.Title>
+            <span className="field-hint">
+              Áp dụng khi xuất file Excel (.xlsx) cho các kênh chưa cấu hình mẫu riêng (lưu qua nút
+              Lưu mặc định).
+            </span>
+          </div>
+          <ExportTemplateFields
+            idPrefix="default-template"
+            value={exportTemplate}
+            onChange={(next) => onUpdateActiveConfig({ export_template: next })}
+          />
         </div>
 
         <div

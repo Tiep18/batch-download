@@ -28,6 +28,7 @@ import type {
   LogLevel,
   SseEvent,
 } from './types';
+import { DEFAULT_EXPORT_TEMPLATE, normalizeExportTemplate } from './types';
 
 dayjs.locale('vi');
 
@@ -42,7 +43,16 @@ const DEFAULT_SETTINGS: AppSettings = {
   cookie_source: 'none',
   cookies_file: null,
   cookies_browser: null,
+  export_template: DEFAULT_EXPORT_TEMPLATE,
 };
+
+function normalizeAppSettings(loaded: AppSettings): AppSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    ...loaded,
+    export_template: normalizeExportTemplate(loaded.export_template),
+  };
+}
 
 const DEFAULT_JOB_STATUS: JobStatus = {
   job_id: null,
@@ -144,8 +154,9 @@ export default function App() {
         if (!active) {
           return;
         }
-        setSettings(loadedSettings);
-        setActiveConfig(loadedSettings);
+        const normalizedSettings = normalizeAppSettings(loadedSettings);
+        setSettings(normalizedSettings);
+        setActiveConfig(normalizedSettings);
         setJobStatus(loadedStatus);
         setChannels(loadedChannels);
       } catch (err) {
@@ -246,7 +257,7 @@ export default function App() {
 
   const handleSaveSettings = async (next: AppSettings) => {
     const prevOutputDir = settings.output_dir.trim();
-    const saved = await updateSettings(next);
+    const saved = normalizeAppSettings(await updateSettings(next));
     setSettings(saved);
     setActiveConfig(saved);
     if (saved.output_dir.trim() !== prevOutputDir) {
@@ -256,6 +267,15 @@ export default function App() {
     }
     await refreshChannels();
   };
+
+  const handleChannelUpdated = useCallback((updated: ChannelMetadata) => {
+    setChannelDetail((prev) => {
+      if (selectedChannelKeyRef.current && selectedChannelKeyRef.current !== updated.channel_key) {
+        return prev;
+      }
+      return updated;
+    });
+  }, []);
 
   const handleStartBatchJob = async (payload: BatchJobRequest) => {
     setExcelLocked(null);
@@ -405,6 +425,7 @@ export default function App() {
                       jobRunning={jobStatus.running}
                       onRefreshChannels={refreshChannels}
                       onSelectChannel={loadChannelDetail}
+                      onChannelUpdated={handleChannelUpdated}
                       onSelectiveJobStarted={() => setActiveTab('new-job')}
                       onRetryExportExcel={(key) => void handleRetryExportExcel(key)}
                       onDismissExcelLocked={() => setExcelLocked(null)}
